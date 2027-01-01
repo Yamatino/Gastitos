@@ -7,6 +7,8 @@ import { useDataStore } from '../stores/dataStore'
 import { useUserStore } from '../stores/userStore'
 import type { Category, Expense } from '../services/supabase'
 
+// Without this the test needs the project's .env, which GitHub doesn't have
+vi.mock('../services/supabase', () => ({ supabase: {} }))
 vi.mock('../lib/api', async (original) => ({
   ...(await original<typeof import('../lib/api')>()),
   fetchImportData: vi.fn(),
