@@ -12,7 +12,8 @@ CREATE TABLE public.categories (
     color TEXT DEFAULT '#7C3AED',
     is_default BOOLEAN DEFAULT false,
     type TEXT DEFAULT 'expense' CHECK (type IN ('income', 'expense', 'savings')),
-    created_at TIMESTAMP DEFAULT NOW()
+    created_at TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT categories_id_user_id_key UNIQUE (id, user_id)
 );
 
 CREATE INDEX idx_categories_user_id ON public.categories(user_id);
@@ -60,13 +61,106 @@ CREATE POLICY "Users manage their own recurring transactions"
     USING ((SELECT auth.uid()) = user_id)
     WITH CHECK ((SELECT auth.uid()) = user_id);
 
+-- ---- Accounts: where the money is (bank, Mercado Pago, a card, cash) ----
+
+CREATE TABLE public.accounts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 50),
+    kind TEXT NOT NULL CHECK (kind IN ('bank', 'wallet', 'card', 'cash')),
+    -- Which file format its statements come in, e.g. 'bna' or 'mercadopago'
+    provider TEXT,
+    -- Hidden instead of deleted once it has transactions
+    archived BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, name),
+    -- Target of the (id, user_id) foreign keys, which stop a row from pointing at another user's account
+    UNIQUE (id, user_id)
+);
+
+-- ---- Imports: one row per statement file ----
+
+CREATE TABLE public.imports (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+    account_id UUID NOT NULL,
+    file_name TEXT NOT NULL,
+    period_start DATE NOT NULL,
+    period_end DATE NOT NULL,
+    -- As stated in the file: one statement's closing should be the next one's opening
+    opening_balance_cents BIGINT,
+    closing_balance_cents BIGINT,
+    -- Movements in the file, and how many were new
+    row_count INTEGER NOT NULL CHECK (row_count >= 0),
+    imported_count INTEGER NOT NULL CHECK (imported_count BETWEEN 0 AND row_count),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (period_start <= period_end),
+    UNIQUE (id, user_id),
+    FOREIGN KEY (account_id, user_id) REFERENCES public.accounts(id, user_id)
+);
+
+CREATE INDEX idx_imports_account ON public.imports(account_id, period_end);
+CREATE INDEX idx_imports_user_id ON public.imports(user_id);
+
+-- ---- Category rules: what to do with a merchant or person next time ----
+
+CREATE TABLE public.category_rules (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+    -- Statement text, lowercased and without extra spaces
+    pattern TEXT NOT NULL CHECK (char_length(pattern) BETWEEN 1 AND 200 AND pattern = lower(btrim(pattern))),
+    match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'contains')),
+    transaction_type TEXT NOT NULL DEFAULT 'expense' CHECK (transaction_type IN ('expense', 'income', 'savings', 'transfer')),
+    category_id UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- Only expenses have a category, and an expense rule without one says nothing
+    CHECK ((transaction_type = 'expense') = (category_id IS NOT NULL)),
+    UNIQUE (user_id, match_type, pattern),
+    FOREIGN KEY (category_id, user_id) REFERENCES public.categories(id, user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_category_rules_category ON public.category_rules(category_id);
+
+-- ---- Access: each user sees and changes only their own rows ----
+
+ALTER TABLE public.accounts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.accounts FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.accounts TO authenticated;
+CREATE POLICY "Users manage their own accounts"
+    ON public.accounts
+    FOR ALL
+    TO authenticated
+    USING ((SELECT auth.uid()) = user_id)
+    WITH CHECK ((SELECT auth.uid()) = user_id);
+
+ALTER TABLE public.imports ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.imports FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.imports TO authenticated;
+CREATE POLICY "Users manage their own imports"
+    ON public.imports
+    FOR ALL
+    TO authenticated
+    USING ((SELECT auth.uid()) = user_id)
+    WITH CHECK ((SELECT auth.uid()) = user_id);
+
+ALTER TABLE public.category_rules ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.category_rules FROM anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.category_rules TO authenticated;
+CREATE POLICY "Users manage their own category rules"
+    ON public.category_rules
+    FOR ALL
+    TO authenticated
+    USING ((SELECT auth.uid()) = user_id)
+    WITH CHECK ((SELECT auth.uid()) = user_id);
+
 -- ---- Transactions ----
 
 CREATE TABLE public.expenses (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
     description TEXT NOT NULL,
-    -- Positive for expenses and savings, negative for income
+    -- Positive for expenses and savings, negative for income. A transfer is positive
+    -- when the money leaves the account and negative when it arrives.
     amount_cents BIGINT NOT NULL,
     currency TEXT DEFAULT 'ARS',
     exchange_rate DECIMAL(10,2) DEFAULT 1000,
@@ -77,7 +171,7 @@ CREATE TABLE public.expenses (
     -- RESTRICT: a category in use can't be deleted
     category_id UUID CONSTRAINT fk_expenses_category REFERENCES public.categories(id) ON DELETE RESTRICT,
     payment_method TEXT CHECK (payment_method IN ('debit', 'credit')),
-    transaction_type TEXT DEFAULT 'expense' CHECK (transaction_type IN ('expense', 'income', 'savings')),
+    transaction_type TEXT DEFAULT 'expense' CHECK (transaction_type IN ('expense', 'income', 'savings', 'transfer')),
     is_salary BOOLEAN DEFAULT false,
     is_installment BOOLEAN DEFAULT false,
     installment_group_id UUID,
@@ -89,13 +183,29 @@ CREATE TABLE public.expenses (
     -- Set when the row is a confirmed month ('YYYY-MM') of a recurring transaction
     recurring_id UUID REFERENCES public.recurring_transactions(id) ON DELETE SET NULL,
     recurring_period TEXT CHECK (recurring_period IS NULL OR recurring_period ~ '^\d{4}-\d{2}$'),
+    -- Null for everything entered before accounts existed, or by hand without one
+    account_id UUID,
+    -- Set when it came from a statement file
+    import_id UUID,
+    -- What the statement said, kept when the description is edited
+    statement_text TEXT,
+    -- Identifies the movement within its account, so importing it again is skipped
+    external_key TEXT,
+    -- Shared by both sides of a transfer between own accounts
+    transfer_group_id UUID,
     created_at TIMESTAMP DEFAULT NOW(),
     updated_at TIMESTAMP DEFAULT NOW(),
     CONSTRAINT check_amount_cents_sign CHECK (
         (transaction_type = 'expense' AND amount_cents >= 0) OR
         (transaction_type = 'savings' AND amount_cents >= 0) OR
-        (transaction_type = 'income' AND amount_cents <= 0)
+        (transaction_type = 'income' AND amount_cents <= 0) OR
+        transaction_type = 'transfer'
     ),
+    CONSTRAINT expenses_account_fkey FOREIGN KEY (account_id, user_id) REFERENCES public.accounts(id, user_id),
+    CONSTRAINT expenses_import_fkey FOREIGN KEY (import_id, user_id) REFERENCES public.imports(id, user_id) ON DELETE SET NULL (import_id),
+    CONSTRAINT expenses_account_external_key UNIQUE (account_id, external_key),
+    CONSTRAINT check_external_key_account CHECK (external_key IS NULL OR account_id IS NOT NULL),
+    CONSTRAINT check_transfer_group CHECK (transfer_group_id IS NULL OR transaction_type = 'transfer'),
     CONSTRAINT check_installments_range CHECK (
         is_installment = false OR
         (is_installment = true AND total_installments BETWEEN 1 AND 24)
@@ -108,6 +218,8 @@ CREATE INDEX idx_expenses_installment ON public.expenses(installment_group_id);
 CREATE INDEX idx_expenses_date ON public.expenses(date);
 CREATE INDEX idx_expenses_transaction_type ON public.expenses(transaction_type);
 CREATE INDEX idx_expenses_is_salary ON public.expenses(is_salary) WHERE transaction_type = 'income';
+CREATE INDEX idx_expenses_import ON public.expenses(import_id) WHERE import_id IS NOT NULL;
+CREATE INDEX idx_expenses_transfer_group ON public.expenses(transfer_group_id) WHERE transfer_group_id IS NOT NULL;
 -- A recurring month can't be confirmed twice, even from two devices at once
 CREATE UNIQUE INDEX idx_expenses_recurring_period_unique
     ON public.expenses(recurring_id, recurring_period)
