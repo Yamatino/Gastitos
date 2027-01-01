@@ -9,9 +9,12 @@ const localStorageMock = {
   removeItem: vi.fn(),
   clear: vi.fn(),
 }
-Object.defineProperty(window, 'localStorage', {
-  value: localStorageMock,
-})
+// Tests marked `@vitest-environment node` have no window
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'localStorage', {
+    value: localStorageMock,
+  })
+}
 
 // Mock console methods in tests to reduce noise
 ;(globalThis as typeof globalThis & { console: typeof console }).console = {
