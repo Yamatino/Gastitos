@@ -30,6 +30,18 @@ VITE_SUPABASE_ANON_KEY=tu_anon_key_aqui
 
 Las encuentras en: Project Settings → API
 
-## 4. Ejecutar Schema SQL
+## 4. Base de datos
 
-Ve al SQL Editor en Supabase y ejecuta el contenido del archivo `schema.sql`
+- **Proyecto nuevo:** ejecuta `schema.sql` una sola vez en el SQL Editor. Nada más.
+- **Proyecto existente:** ejecuta solo los archivos de `migrations/` que falten, en orden. Los de 2025 y 2026 son historial: ya están aplicados y no sirven para crear una base desde cero.
+
+Para comparar una base existente con `schema.sql`, ejecuta `inspect.sql`. Solo lee la estructura, no tus datos.
+
+## 5. Evitar la pausa por inactividad
+
+Supabase pausa los proyectos gratuitos tras una semana sin actividad. Una tarea diaria de Vercel (`vercel.json` y `api/keepalive.ts`) actualiza una fecha en la tabla `keepalive`. Para activarla:
+
+1. Ejecuta `migrations/20270101_keepalive.sql`.
+2. En Vercel, Project Settings → Environment Variables (Production), crea `CRON_SECRET` con un texto aleatorio de al menos 16 caracteres, y comprueba que también estén `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY`.
+3. Despliega a producción: las tareas programadas no corren en previews, y un cambio en las variables solo se aplica en el siguiente despliegue.
+4. En Vercel → Cron Jobs, ejecútala una vez y comprueba que responda 200.

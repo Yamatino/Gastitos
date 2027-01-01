@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from './services/supabase'
 import { useUserStore } from './stores/userStore'
 import { useDataStore } from './stores/dataStore'
@@ -7,6 +7,8 @@ import { fetchExchangeRate } from './lib/api'
 import { LoginPage } from './pages/LoginPage'
 import { Dashboard } from './pages/Dashboard'
 import { SettingsModal } from './components/SettingsModal'
+import { DatabasePausedScreen } from './components/DatabasePausedScreen'
+import { checkBackend, type BackendStatus } from './lib/backendStatus'
 import { Toaster } from './components/ui/toaster'
 import { Button } from './components/ui/button'
 import { Settings } from 'lucide-react'
@@ -15,9 +17,23 @@ import { startSettingsSync, stopSettingsSync } from './lib/settingsSync'
 
 function App() {
   const { user, setUser, isLightMode, setExchangeRate, clearSyncedSettings } = useUserStore()
-  const { initializeCategories, resetData } = useDataStore()
+  const { initializeCategories, resetData, loadError, categories } = useDataStore()
   const { isSettingsOpen, setIsSettingsOpen, isLoading, setIsLoading } = useUIStore()
   const categoriesInitializedForUser = useRef<string | null>(null)
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>('ok')
+
+  // Checked on launch without waiting for the session: with the database paused, an
+  // expired session can't refresh and the user would land on a login that can't work.
+  // Checked again if loading the data fails.
+  useEffect(() => {
+    let stale = false
+    checkBackend().then((status) => {
+      if (!stale) setBackendStatus(status)
+    })
+    return () => {
+      stale = true
+    }
+  }, [loadError])
 
   // Theme tokens in index.css hang off a class on <html>, so the whole page
   // (including modals portaled to body) follows the selected theme
@@ -110,6 +126,17 @@ function App() {
     clearSyncedSettings()
     categoriesInitializedForUser.current = null
     await supabase.auth.signOut()
+  }
+
+  // Never cover data that did load: on a slow connection the check can time out on its own
+  if ((backendStatus === 'paused' || backendStatus === 'unreachable') && categories.length === 0) {
+    return (
+      <DatabasePausedScreen
+        confirmed={backendStatus === 'paused'}
+        // Start clean: the session and data loads from while it was down have already failed
+        onRecovered={() => window.location.reload()}
+      />
+    )
   }
 
   if (isLoading) {
