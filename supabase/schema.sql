@@ -107,15 +107,14 @@ CREATE INDEX idx_imports_user_id ON public.imports(user_id);
 CREATE TABLE public.category_rules (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
-    -- Statement text, lowercased and without extra spaces
+    -- The statement's whole text for it, lowercased and without extra spaces
     pattern TEXT NOT NULL CHECK (char_length(pattern) BETWEEN 1 AND 200 AND pattern = lower(btrim(pattern))),
-    match_type TEXT NOT NULL DEFAULT 'exact' CHECK (match_type IN ('exact', 'contains')),
     transaction_type TEXT NOT NULL DEFAULT 'expense' CHECK (transaction_type IN ('expense', 'income', 'savings', 'transfer')),
     category_id UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     -- Only expenses have a category, and an expense rule without one says nothing
     CHECK ((transaction_type = 'expense') = (category_id IS NOT NULL)),
-    UNIQUE (user_id, match_type, pattern),
+    UNIQUE (user_id, pattern),
     FOREIGN KEY (category_id, user_id) REFERENCES public.categories(id, user_id) ON DELETE CASCADE
 );
 
@@ -187,6 +186,8 @@ CREATE TABLE public.expenses (
     account_id UUID,
     -- Set when it came from a statement file
     import_id UUID,
+    -- Entered by hand and later found in a statement, so undoing that import keeps it
+    matched BOOLEAN NOT NULL DEFAULT false,
     -- What the statement said, kept when the description is edited
     statement_text TEXT,
     -- Identifies the movement within its account, so importing it again is skipped
@@ -347,6 +348,105 @@ BEGIN
     RETURN v_installment_ids;
 END;
 $$;
+
+-- Saves a reviewed statement in one transaction: everything or nothing. Runs with the
+-- caller's own permissions, so row-level security applies to each statement in it.
+CREATE FUNCTION public.save_import(p JSONB)
+RETURNS JSONB
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+    v_user UUID := auth.uid();
+    v_account UUID := (p->'account'->>'id')::UUID;
+    v_import UUID;
+    v_inserted INTEGER;
+    v_matched INTEGER;
+    v_group UUID;
+    v_row RECORD;
+BEGIN
+    IF v_account IS NULL THEN
+        INSERT INTO accounts (user_id, name, kind, provider)
+        VALUES (v_user, p->'account'->>'name', p->'account'->>'kind', p->'account'->>'provider')
+        RETURNING id INTO v_account;
+    END IF;
+
+    INSERT INTO imports (user_id, account_id, file_name, period_start, period_end,
+                         opening_balance_cents, closing_balance_cents, row_count, imported_count)
+    VALUES (v_user, v_account, p->>'file_name', (p->>'period_start')::DATE, (p->>'period_end')::DATE,
+            (p->>'opening_balance_cents')::BIGINT, (p->>'closing_balance_cents')::BIGINT, (p->>'row_count')::INTEGER, 0)
+    RETURNING id INTO v_import;
+
+    INSERT INTO expenses (user_id, account_id, import_id, description, amount_cents, currency, exchange_rate, usd_amount_cents,
+                          category_id, payment_method, date, status, transaction_type, is_salary, statement_text, external_key)
+    SELECT v_user, v_account, v_import, r.description, r.amount_cents, 'ARS', r.exchange_rate, r.usd_amount_cents,
+           r.category_id, 'debit', r.date, 'paid', r.transaction_type, r.is_salary, r.statement_text, r.external_key
+    FROM jsonb_to_recordset(p->'rows') AS r(
+        description TEXT, amount_cents BIGINT, exchange_rate NUMERIC, usd_amount_cents BIGINT, category_id UUID,
+        date DATE, transaction_type TEXT, is_salary BOOLEAN, statement_text TEXT, external_key TEXT)
+    ON CONFLICT (account_id, external_key) DO NOTHING;
+    GET DIAGNOSTICS v_inserted = ROW_COUNT;
+
+    -- Entered by hand before: keep the row as the user wrote it and only tie it to the statement
+    UPDATE expenses e
+    SET account_id = v_account, import_id = v_import, matched = true,
+        statement_text = m.statement_text, external_key = m.external_key
+    FROM jsonb_to_recordset(p->'matches') AS m(expense_id UUID, statement_text TEXT, external_key TEXT)
+    WHERE e.id = m.expense_id AND e.user_id = v_user AND e.account_id IS NULL;
+    GET DIAGNOSTICS v_matched = ROW_COUNT;
+
+    -- Tie each transfer to its other side, when that account was imported first
+    FOR v_row IN
+        SELECT * FROM jsonb_to_recordset(p->'rows') AS r(external_key TEXT, transfer_with UUID)
+        WHERE transfer_with IS NOT NULL
+    LOOP
+        v_group := gen_random_uuid();
+        UPDATE expenses SET transfer_group_id = v_group
+        WHERE id = v_row.transfer_with AND user_id = v_user AND transaction_type = 'transfer' AND transfer_group_id IS NULL;
+        IF FOUND THEN
+            UPDATE expenses SET transfer_group_id = v_group
+            WHERE account_id = v_account AND external_key = v_row.external_key AND transaction_type = 'transfer';
+        END IF;
+    END LOOP;
+
+    INSERT INTO category_rules (user_id, pattern, transaction_type, category_id)
+    SELECT v_user, r.pattern, r.transaction_type, r.category_id
+    FROM jsonb_to_recordset(p->'rules') AS r(pattern TEXT, transaction_type TEXT, category_id UUID)
+    ON CONFLICT (user_id, pattern)
+    DO UPDATE SET transaction_type = EXCLUDED.transaction_type, category_id = EXCLUDED.category_id;
+
+    UPDATE imports SET imported_count = v_inserted + v_matched WHERE id = v_import;
+    RETURN jsonb_build_object('import_id', v_import, 'inserted', v_inserted, 'matched', v_matched);
+END;
+$$;
+
+-- Removes what an import added. Rows the user had entered by hand stay, as they were.
+CREATE FUNCTION public.undo_import(p_import_id UUID)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+    v_groups UUID[];
+    v_deleted INTEGER;
+BEGIN
+    UPDATE expenses
+    SET account_id = NULL, import_id = NULL, matched = false, statement_text = NULL, external_key = NULL
+    WHERE import_id = p_import_id AND matched AND user_id = auth.uid();
+
+    SELECT array_agg(transfer_group_id) INTO v_groups
+    FROM expenses WHERE import_id = p_import_id AND transfer_group_id IS NOT NULL AND user_id = auth.uid();
+    DELETE FROM expenses WHERE import_id = p_import_id AND user_id = auth.uid();
+    GET DIAGNOSTICS v_deleted = ROW_COUNT;
+    UPDATE expenses SET transfer_group_id = NULL WHERE transfer_group_id = ANY (v_groups) AND user_id = auth.uid();
+
+    DELETE FROM imports WHERE id = p_import_id AND user_id = auth.uid();
+    RETURN v_deleted;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.save_import(JSONB), public.undo_import(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_import(JSONB), public.undo_import(UUID) TO authenticated;
 
 -- ---- Settings that follow the user across devices ----
 

@@ -1,5 +1,6 @@
 import { supabase } from '../services/supabase';
-import type { Expense, Category } from '../services/supabase';
+import type { Account, CategoryRule, Expense, Category, ImportRecord } from '../services/supabase';
+import type { buildImportPayload, RateByDate } from './importPlan';
 import type { SyncedSettings } from '../stores/userStore';
 import type { RecurringTransaction } from './recurring';
 import { AppError, ErrorCodes, getErrorMessage, handleSupabaseError, withRetry } from './errors';
@@ -111,7 +112,7 @@ export async function createExpense(expenseData: {
   category_id?: string | null;
   payment_method: 'debit' | 'credit';
   date: string;
-  transaction_type: 'expense' | 'income' | 'savings';
+  transaction_type: Expense['transaction_type'];
   is_salary?: boolean;
   recurring_id?: string | null;
   recurring_period?: string | null;
@@ -149,7 +150,7 @@ export async function updateExpense(
     category_id: string | null;
     payment_method: 'debit' | 'credit';
     date: string;
-    transaction_type: 'expense' | 'income' | 'savings';
+    transaction_type: Expense['transaction_type'];
     is_salary: boolean;
     original_currency: 'ARS' | 'USD' | null;
     original_amount_cents: number | null;
@@ -350,6 +351,62 @@ export async function saveUserSettings(userId: string, settings: SyncedSettings)
     });
 
   if (error) throw handleSupabaseError(error, 'saveUserSettings');
+}
+
+// Accounts, past imports and remembered categories, needed to import a statement
+export async function fetchImportData(userId: string) {
+  const [accounts, imports, rules] = await Promise.all([
+    queryWithTimeout<Account[]>(async () => supabase.from('accounts').select('id, name, kind, provider').eq('user_id', userId)),
+    queryWithTimeout<ImportRecord[]>(async () =>
+      supabase
+        .from('imports')
+        .select('id, account_id, file_name, period_start, period_end, imported_count, created_at')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+    ),
+    queryWithTimeout<CategoryRule[]>(async () =>
+      supabase.from('category_rules').select('pattern, transaction_type, category_id').eq('user_id', userId)
+    ),
+  ]);
+  return { accounts, imports, rules };
+}
+
+const IMPORT_TIMEOUT = 30000;
+
+export async function saveImport(payload: ReturnType<typeof buildImportPayload>) {
+  return queryWithTimeout<{ import_id: string; inserted: number; matched: number }>(
+    async () => supabase.rpc('save_import', { p: payload }),
+    IMPORT_TIMEOUT,
+    WRITE_ATTEMPTS
+  );
+}
+
+export async function undoImport(importId: string): Promise<void> {
+  await queryWithTimeout<number>(
+    async () => supabase.rpc('undo_import', { p_import_id: importId }),
+    IMPORT_TIMEOUT,
+    WRITE_ATTEMPTS
+  );
+}
+
+/**
+ * Official dollar rate for each day since `since`, so an imported movement is saved
+ * with its own day's rate. Throws when unavailable: a guessed rate would be permanent.
+ */
+export async function fetchRatesSince(since: string): Promise<RateByDate> {
+  const days = Math.ceil((Date.now() - Date.parse(since)) / 86_400_000);
+  // The service counts entries, two per day (official and blue). A few extra days
+  // make sure there's a rate before a period that starts on a weekend.
+  const response = await fetch(`https://api.bluelytics.com.ar/v2/evolution.json?days=${(days + 7) * 2}`, {
+    signal: AbortSignal.timeout(DEFAULT_TIMEOUT),
+  });
+  if (!response.ok) throw new Error(`Exchange rates answered ${response.status}`);
+  const entries = (await response.json()) as { date: string; source: string; value_sell: number }[];
+  const rates = entries
+    .filter((e) => e.source === 'Oficial' && e.value_sell > 0)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  if (rates.length === 0) throw new Error('No exchange rates');
+  return (date) => (rates.find((r) => r.date <= date) ?? rates[rates.length - 1]).value_sell;
 }
 
 // Fetch exchange rate with caching. Returns null when there's no live rate and nothing
