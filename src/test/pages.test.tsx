@@ -62,7 +62,7 @@ describe('Inicio', () => {
     render(<HomePage />)
     expect(screen.getByText('$ 250,50')).toBeInTheDocument()
     expect(screen.getByText('50% menos que en', { exact: false })).toBeInTheDocument()
-    expect(screen.getByText('Te queda').nextSibling).toHaveTextContent('$ 4.749,50')
+    expect(screen.getByText('Podés gastar').nextSibling).toHaveTextContent('$ 4.749,50')
   })
 
   it('takes what came back off the expense, in the month it was spent', () => {
@@ -85,6 +85,48 @@ describe('Inicio', () => {
     expect(screen.getByText('1 gasto sin categoría')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Ver' }))
     expect(useUIStore.getState()).toMatchObject({ screen: 'movimientos', filters: { categoryIds: ['none'] } })
+  })
+
+  it('sets aside the fixed bills still to be paid', () => {
+    const rent = (amount_cents: number) => ({
+      id: 'rent', user_id: 'u1', description: 'Alquiler', amount_cents, currency: 'ARS' as const, transaction_type: 'expense' as const, category_id: 'food',
+      payment_method: 'debit' as const, is_salary: false, day_of_month: 1, start_period: format(now, 'yyyy-MM'), skipped_periods: [], active: true, created_at: '',
+    })
+    useDataStore.setState({ recurring: [rent(100000)] })
+    const { unmount } = render(<HomePage />)
+    expect(screen.getByText('Podés gastar').nextSibling).toHaveTextContent('$ 3.749,50')
+    expect(screen.getByText(/Ya descontamos \$\s1\.000 de gastos fijos/)).toBeInTheDocument()
+    unmount()
+    useDataStore.setState({ recurring: [rent(500000)] })
+    render(<HomePage />)
+    expect(screen.getByText('Te falta').nextSibling).toHaveTextContent('$ 250,50')
+  })
+
+  it('leaves other months as they were', () => {
+    useUIStore.setState({ selectedMonth: lastMonth.getMonth(), selectedYear: lastMonth.getFullYear() })
+    useUserStore.setState({ budgets: { food: 100 } })
+    useDataStore.setState({ expenses: [tx({ transaction_type: 'income', amount_cents: -90000, date: previous }), tx({ amount_cents: 50000, date: previous })] })
+    render(<HomePage />)
+    expect(screen.getByText('Te queda').nextSibling).toHaveTextContent('$ 400')
+    expect(screen.queryByText(/por día/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Presupuestos')).not.toBeInTheDocument()
+  })
+
+  it('warns about budgets close to the limit or past it, worst first', async () => {
+    useUserStore.setState({ budgets: { food: 18000, bus: 7000 } })
+    render(<HomePage />)
+    const card = screen.getByRole('heading', { name: 'Presupuestos' }).closest('section')!
+    const rows = within(card).getAllByRole('button')
+    expect(rows[0]).toHaveTextContent(/Transporte\$\s10 por encima de \$\s70/)
+    expect(rows[1]).toHaveTextContent(/ComidaTe quedan \$\s29,50 de \$\s180/)
+    await userEvent.click(rows[0])
+    expect(useUIStore.getState()).toMatchObject({ screen: 'movimientos', filters: { categoryIds: ['bus'] } })
+  })
+
+  it('says nothing about budgets with room left', () => {
+    useUserStore.setState({ budgets: { food: 100000 } })
+    render(<HomePage />)
+    expect(screen.queryByText('Presupuestos')).not.toBeInTheDocument()
   })
 
   it('hides every amount', async () => {
