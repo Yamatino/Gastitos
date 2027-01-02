@@ -9,7 +9,7 @@ import { fetchRatesSince, saveImport, showErrorAlert, undoImport, type ImportDat
 import { parseExpenseDate, toDateKey } from '../lib/dateBuckets'
 import { orderCategoriesByUsage } from '../lib/entrySuggestions'
 import { importedUntil, longDay } from '../lib/importStatus'
-import { allowedTypes, buildImportPayload, buildImportPlan, type Decision, type ImportPlan, type PlannedMovement } from '../lib/importPlan'
+import { allowedTypes, billDecision, buildImportPayload, buildImportPlan, type Decision, type ImportPlan, type PlannedMovement } from '../lib/importPlan'
 import { parseStatement, PROVIDERS, StatementError, type Statement } from '../lib/statements'
 import { formatCurrency } from '../lib/utils'
 import type { Account, Category, ImportRecord } from '../services/supabase'
@@ -17,6 +17,8 @@ import { Button } from './ui/button'
 import { Sheet } from './ui/sheet'
 
 type Review = { fileName: string; statement: Statement; account: Account | null; plan: ImportPlan; missingFrom: string | null }
+/** What the user chose in the review */
+type Choices = { decisions: Map<string, Decision>; notManual: Set<string>; notBill: Set<string>; remember: Set<string> }
 type Result = { importId: string; accountName: string; periodEnd: string; added: number; matched: number; transfers: number }
 
 const shortDate = (date: string) => format(parseExpenseDate(date), 'd MMM', { locale: es })
@@ -26,7 +28,8 @@ const plural = (count: number, one: string, many: string) => `${count} ${count =
 /** Import a bank or Mercado Pago statement: choose the file, review it, save it. Mount it only while open. */
 export function ImportSheet({ onClose }: { onClose: () => void }) {
   const user = useUserStore((s) => s.user)
-  const { expenses, categories, fetchExpenses, loadImportData } = useDataStore()
+  const exchangeRate = useUserStore((s) => s.exchangeRate)
+  const { expenses, categories, recurring, fetchExpenses, loadImportData } = useDataStore()
   // Loaded again on every opening: another device may have imported since
   const [data, setData] = useState<ImportData | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
@@ -70,6 +73,8 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
           categories,
           rules: data.rules,
           ownerName: user?.user_metadata?.full_name,
+          recurring,
+          exchangeRate,
         }),
         missingFrom: nextDay && statement.periodStart > nextDay ? nextDay : null,
       })
@@ -79,7 +84,7 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const save = async (decisions: Map<string, Decision>, notManual: Set<string>, remember: Set<string>) => {
+  const save = async (choices: Choices) => {
     if (!review || !userId) return
     setBusy(true)
     try {
@@ -98,9 +103,7 @@ export function ImportSheet({ onClose }: { onClose: () => void }) {
         fileName,
         statement,
         plan,
-        decisions,
-        notManual,
-        remember,
+        ...choices,
         rateFor,
       })
       const saved = await saveImport(payload)
@@ -270,7 +273,7 @@ function ReviewStep({ review, busy, onBack, onSave }: {
   review: Review
   busy: boolean
   onBack: () => void
-  onSave: (decisions: Map<string, Decision>, notManual: Set<string>, remember: Set<string>) => void
+  onSave: (choices: Choices) => void
 }) {
   const { statement, plan, account, missingFrom } = review
   const { expenses, categories } = useDataStore()
@@ -278,17 +281,19 @@ function ReviewStep({ review, busy, onBack, onSave }: {
   const [decisions, setDecisions] = useState(() => new Map(plan.movements.map((m) => [m.key, m.suggestion])))
   // When the amounts are only similar it's taken as another one: that can't lose an expense
   const [notManual, setNotManual] = useState(() => new Set(plan.movements.filter((m) => m.manual && !m.manualIsSure).map((m) => m.key)))
+  const [notBill, setNotBill] = useState(() => new Set(plan.movements.filter((m) => m.bill && !m.billIsSure).map((m) => m.key)))
   const [chosenTexts, setChosenTexts] = useState<Set<string>>(new Set())
   const [remember, setRemember] = useState(true)
 
   // Sections follow the suggestion, not the choice, so rows don't jump while choosing
   const sections = useMemo(() => {
     // A tip is shown with its order
-    const rest = plan.movements.filter((m) => !m.manual && !m.tipOf)
+    const rest = plan.movements.filter((m) => !m.manual && !m.tipOf && !m.bill)
     const where = (test: (m: PlannedMovement) => boolean) => groupByText(rest.filter(test))
     return {
       manual: plan.movements.filter((m) => m.manual && m.manualIsSure),
       similar: plan.movements.filter((m) => m.manual && !m.manualIsSure),
+      bills: plan.movements.filter((m) => m.bill && !m.manual),
       undecided: where((m) => m.suggestion.type === 'expense' && !m.suggestion.categoryId),
       expenses: where((m) => m.suggestion.type === 'savings' || (m.suggestion.type === 'expense' && !!m.suggestion.categoryId)),
       income: where((m) => m.suggestion.type === 'income'),
@@ -312,7 +317,7 @@ function ReviewStep({ review, busy, onBack, onSave }: {
   const tips = new Map(plan.movements.flatMap((m) => (m.tipOf ? [[m.tipOf, m] as const] : [])))
   const lacksCategory = (m: PlannedMovement) => choiceOf(m).type === 'expense' && !choiceOf(m).categoryId
   const pending = sections.undecided.filter((g) => g.movements.some(lacksCategory)).length
-  const isAnyUnset = pending > 0 || [...sections.manual, ...sections.similar].some((m) => !isMatched(m) && lacksCategory(m))
+  const isAnyUnset = pending > 0 || [...sections.manual, ...sections.similar, ...sections.bills].some((m) => !isMatched(m) && lacksCategory(m))
   const total =
     plan.movements.filter((m) => {
       if (!m.tipOf) return isMatched(m) || choiceOf(m).type !== 'skip'
@@ -338,32 +343,35 @@ function ReviewStep({ review, busy, onBack, onSave }: {
             <p className="text-[13px] text-muted-foreground">
               Cargaste “{m.manual!.description}” el {shortDate(m.manual!.date)} por {money(m.manual!.amount_cents)}
             </p>
-            <div className="grid grid-cols-2 gap-2" role="group" aria-label={`${m.name}, ${shortDate(m.date)}`}>
-              {[false, true].map((other) => (
-                <button
-                  key={String(other)}
-                  type="button"
-                  aria-pressed={notManual.has(m.key) === other}
-                  className={`min-h-11 rounded-xl border-[1.5px] bg-muted text-sm font-semibold ${notManual.has(m.key) === other ? 'border-brand text-brand' : 'border-transparent'}`}
-                  onClick={() =>
-                    setNotManual((current) => {
-                      const next = new Set(current)
-                      if (other) next.add(m.key)
-                      else next.delete(m.key)
-                      return next
-                    })
-                  }
-                >
-                  {other ? 'Es otro' : 'Es el mismo'}
-                </button>
-              ))}
-            </div>
+            <SameOrOther movement={m} isOther={notManual.has(m.key)} onChange={(other) => setNotManual((current) => withKey(current, m.key, other))} />
             {notManual.has(m.key) && (
               <DecisionSelect label={`Qué es ${m.name}`} cents={m.cents} value={choiceOf(m)} categories={orderedCategories} onChange={(d) => decide([m], d, false)} />
             )}
           </li>
         )
       })}
+    </ul>
+  )
+
+  const billList = (
+    <ul className="divide-y divide-border">
+      {sections.bills.map((m) => (
+        <li key={m.key} className="py-3 space-y-2">
+          <RowHeading name={m.name} amount={m.cents} detail={shortDate(m.date)} />
+          <p className="text-[13px] text-muted-foreground">
+            “{m.bill!.recurring.description}”, que vence el {longDay(m.bill!.dueDate)}
+          </p>
+          <SameOrOther
+            movement={m}
+            isOther={notBill.has(m.key)}
+            onChange={(other) => {
+              setNotBill((current) => withKey(current, m.key, other))
+              if (!other) decide([m], billDecision(m.bill!), false)
+            }}
+          />
+          <DecisionSelect label={`Qué es ${m.name}`} cents={m.cents} value={choiceOf(m)} categories={orderedCategories} onChange={(d) => decide([m], d, false)} />
+        </li>
+      ))}
     </ul>
   )
 
@@ -376,7 +384,7 @@ function ReviewStep({ review, busy, onBack, onSave }: {
       footer={
         <>
           {isAnyUnset && <p className="mb-2 text-[13px] text-muted-foreground text-center">Lo que no elijas queda “Sin categoría”.</p>}
-          <Button size="lg" className="w-full" disabled={busy || total === 0} onClick={() => onSave(decisions, notManual, remember ? chosenTexts : new Set())}>
+          <Button size="lg" className="w-full" disabled={busy || total === 0} onClick={() => onSave({ decisions, notManual, notBill, remember: remember ? chosenTexts : new Set() })}>
             {busy ? 'Importando...' : total === 0 ? 'No hay movimientos nuevos' : `Importar ${plural(total, 'movimiento', 'movimientos')}`}
           </Button>
         </>
@@ -420,6 +428,12 @@ function ReviewStep({ review, busy, onBack, onSave }: {
           </Section>
         )}
 
+        {sections.bills.length > 0 && (
+          <Section title="Gastos fijos" hint="Los que sean el mismo quedan confirmados, así no te los pedimos de nuevo en Inicio.">
+            {billList}
+          </Section>
+        )}
+
         {sections.expenses.length > 0 && (
           <Section title="Gastos con categoría" count={sections.expenses} collapsed>
             {groupList(sections.expenses)}
@@ -447,6 +461,32 @@ function ReviewStep({ review, busy, onBack, onSave }: {
         )}
       </div>
     </Sheet>
+  )
+}
+
+const withKey = (keys: Set<string>, key: string, isIn: boolean) => {
+  const next = new Set(keys)
+  if (isIn) next.add(key)
+  else next.delete(key)
+  return next
+}
+
+/** Whether a movement is what the app thinks it is. */
+function SameOrOther({ movement, isOther, onChange }: { movement: PlannedMovement; isOther: boolean; onChange: (isOther: boolean) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-2" role="group" aria-label={`${movement.name}, ${shortDate(movement.date)}`}>
+      {[false, true].map((other) => (
+        <button
+          key={String(other)}
+          type="button"
+          aria-pressed={isOther === other}
+          className={`min-h-11 rounded-xl border-[1.5px] bg-muted text-sm font-semibold ${isOther === other ? 'border-brand text-brand' : 'border-transparent'}`}
+          onClick={() => onChange(other)}
+        >
+          {other ? 'Es otro' : 'Es el mismo'}
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -514,6 +554,9 @@ function GroupRow({ group, categories, choiceOf, onDecide }: {
         amount={movements.reduce((sum, m) => sum + m.cents, 0)}
         detail={movements.length === 1 ? shortDate(movements[0].date) : `${movements.length} movimientos`}
       />
+      {movements.some((m) => m.refundOfKey && choiceOf(m).type === 'income') && (
+        <p className="text-[13px] text-muted-foreground">Se descuenta del gasto que te devolvieron.</p>
+      )}
       <DecisionSelect label={`Qué es ${name}`} cents={cents} value={isMixed ? null : first} categories={categories} onChange={(d) => onDecide(movements, d, true)} />
       {movements.length > 1 && (
         <button type="button" aria-expanded={showEach} onClick={() => setShowEach(!showEach)} className="min-h-11 text-[13px] font-semibold text-brand">

@@ -11,6 +11,8 @@ import { aggregateByCategory, NO_CATEGORY } from '../lib/categoryAggregation'
 import { getTrailingMonths, getUpcomingMonths, isInMonth, parseExpenseDate, sumInMonth, toDateKey } from '../lib/dateBuckets'
 import { getActiveInstallmentGroups, isInstallmentPending } from '../lib/installments'
 import { summarizeMonth } from '../lib/monthStats'
+import { expectedBills } from '../lib/recurring'
+import { applyRefunds } from '../lib/refunds'
 import { toUsdCents } from '../lib/utils'
 import { useDataStore } from '../stores/dataStore'
 import { useUIStore } from '../stores/uiStore'
@@ -34,12 +36,15 @@ export function AnalysisPage() {
 
 /** The month in a sentence, next to the five before it. */
 function Trend() {
-  const all = useDataStore((s) => s.expenses)
+  const { expenses: saved, recurring } = useDataStore()
+  const exchangeRate = useUserStore((s) => s.exchangeRate)
   const showMonth = useUIStore((s) => s.showMonth)
   const { value, format: money, showUsd, hidden } = useMoney()
   const month = useMonth()
 
-  const s = summarizeMonth(all, month, value)
+  const all = applyRefunds(saved).totals
+  const today = new Date()
+  const s = summarizeMonth(all, month, value, today, expectedBills(recurring, saved, month, exchangeRate, today))
   const difference = s.spentToDate - s.previousSpent
   const previousName = format(subMonths(month, 1), 'MMMM', { locale: es })
   const headline = s.isFutureMonth
@@ -91,7 +96,7 @@ function Categories() {
   const month = useMonth()
   const [showBudgets, setShowBudgets] = useState(false)
 
-  const monthExpenses = expenses.filter((e) => e.transaction_type === 'expense' && isInMonth(parseExpenseDate(e.date), month))
+  const monthExpenses = applyRefunds(expenses).totals.filter((e) => e.transaction_type === 'expense' && isInMonth(parseExpenseDate(e.date), month))
   const rows = aggregateByCategory(monthExpenses, categories, () => true, value)
   // Budgets are set in pesos, whatever currency is on screen
   const spentArs = new Map(aggregateByCategory(monthExpenses, categories, () => true).map((c) => [c.categoryId, c.totalCents]))

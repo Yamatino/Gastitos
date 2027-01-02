@@ -8,6 +8,7 @@ import { parseExpenseDate, toDateKey } from '../lib/dateBuckets'
 import { deleteWithUndo } from '../lib/deleteWithUndo'
 import { buildDescriptionIndex, categoryForDescription, lastUsedCategoryId, orderCategoriesByUsage, suggestDescriptions } from '../lib/entrySuggestions'
 import { installmentBaseDate } from '../lib/installments'
+import { refundCandidates } from '../lib/refunds'
 import { formatAmountInput, formatCurrency, parseAmountInput, toAmountInput } from '../lib/utils'
 import { sanitizeDescription } from '../lib/validation'
 import type { Expense } from '../services/supabase'
@@ -62,9 +63,11 @@ export function EntrySheet({ editing, onClose }: { editing: Expense | null; onCl
   const [payment, setPayment] = useState<Expense['payment_method']>(editing?.payment_method ?? 'debit')
   const [installments, setInstallments] = useState(1)
   const [isSalary, setIsSalary] = useState(editing?.is_salary ?? false)
+  // Income only: the expense this money pays back
+  const [refundOf, setRefundOf] = useState<string | null>(editing?.refund_of ?? null)
   // Also saves it as a recurring transaction
   const [repeatMonthly, setRepeatMonthly] = useState(false)
-  const [showMore, setShowMore] = useState(savedInUsd)
+  const [showMore, setShowMore] = useState(savedInUsd || !!editing?.refund_of)
   const [showAllCategories, setShowAllCategories] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -75,6 +78,11 @@ export function EntrySheet({ editing, onClose }: { editing: Expense | null; onCl
   // Statements are always in pesos
   const canBeUsd = !editing?.account_id || savedInUsd
   const hasMore = type === 'income' || (isExpense && canBeUsd) || (type === 'savings' && !editing)
+  // A salary or something that repeats every month isn't money coming back
+  const canBeRefund = type === 'income' && !isSalary && !repeatMonthly
+  const refundable = canBeRefund && showMore ? refundCandidates(expenses, { id: editing?.id, cents, date, chosenId: refundOf }) : []
+  const savedRefundOf = editing?.refund_of ?? null
+  const finalRefundOf = canBeRefund ? refundOf : null
   const toast = useToastStore((s) => s.addToast)
 
   // Learned from past entries: description suggestions and category order
@@ -134,6 +142,7 @@ export function EntrySheet({ editing, onClose }: { editing: Expense | null; onCl
         original_currency: isUsd ? ('USD' as const) : null,
         original_amount_cents: isUsd ? cents : null,
       }),
+      ...(finalRefundOf !== savedRefundOf && { refund_of: finalRefundOf }),
       // No longer one side of a transfer
       ...(type !== 'transfer' && editing!.transfer_group_id && { transfer_group_id: null }),
     })
@@ -193,6 +202,7 @@ export function EntrySheet({ editing, onClose }: { editing: Expense | null; onCl
       ...shared,
       ...fields,
       ...(recurring && { recurring_id: recurring.id, recurring_period: period }),
+      ...(finalRefundOf && { refund_of: finalRefundOf }),
       user_id: userId,
       description: cleanDescription,
       original_currency: isUsd ? 'USD' : undefined,
@@ -423,6 +433,23 @@ export function EntrySheet({ editing, onClose }: { editing: Expense | null; onCl
                 </Chip>
               )}
             </div>
+            {refundable.length > 0 && (
+              <label className="block space-y-1.5">
+                <span className="block text-[13px] text-muted-foreground">¿Te devolvieron plata de un gasto? Se descuenta de lo que gastaste.</span>
+                <select
+                  value={refundOf ?? ''}
+                  onChange={(e) => setRefundOf(e.target.value || null)}
+                  className="w-full min-h-12 px-3 rounded-[14px] border border-input bg-card text-base"
+                >
+                  <option value="">No, es un ingreso</option>
+                  {refundable.map((e) => (
+                    <option key={e.id} value={e.id}>
+                      {format(parseExpenseDate(e.date), 'd MMM', { locale: es })}, {e.description}, {formatCurrency(e.amount_cents, 'ARS', true)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {installments > 1 && (
               <div className="flex items-center gap-3">
                 <select

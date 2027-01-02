@@ -199,6 +199,24 @@ describe('EntrySheet: editing', () => {
     expect(updateExpense.mock.calls[0][1]).toMatchObject({ transaction_type: 'expense', category_id: 'salida', transfer_group_id: null })
   })
 
+  it('ties money that came back to its expense, and lets go of it', async () => {
+    const dinner = tx({ id: 'dinner', description: 'Cena', amount_cents: 400000 })
+    const income = tx({ id: 'in', transaction_type: 'income', amount_cents: -200000, category_id: null, account_id: 'bank' })
+    useDataStore.setState({ expenses: [dinner, income] })
+    const { unmount } = edit(income)
+    await userEvent.click(screen.getByRole('button', { name: 'Más' }))
+    await userEvent.selectOptions(screen.getByLabelText(/Te devolvieron plata/), 'dinner')
+    await save()
+    expect(updateExpense.mock.calls[0][1]).toMatchObject({ transaction_type: 'income', refund_of: 'dinner' })
+    unmount()
+
+    edit({ ...income, refund_of: 'dinner' })
+    expect(screen.getByLabelText(/Te devolvieron plata/)).toHaveValue('dinner')
+    await userEvent.click(screen.getByRole('button', { name: 'Transferencia' }))
+    await save()
+    expect(updateExpense.mock.calls[1][1]).toMatchObject({ transaction_type: 'transfer', refund_of: null })
+  })
+
   it('never offers to turn money that came in into an expense', () => {
     edit(tx({ transaction_type: 'transfer', amount_cents: -500000, category_id: null, account_id: 'bank' }))
     expect(screen.getByRole('button', { name: 'Ingreso' })).toBeInTheDocument()

@@ -44,7 +44,9 @@ export function summarizeMonth(
   expenses: Expense[],
   monthStart: Date,
   value: Valuer,
-  today: Date = new Date()
+  today: Date = new Date(),
+  /** Fixed bills not confirmed yet (see expectedBills), for the projection */
+  pendingBills: Expense[] = []
 ): MonthSummary {
   const monthExpenses = expensesIn(expenses, monthStart, 'expense')
   const isCurrentMonth = isInMonth(today, monthStart)
@@ -57,11 +59,12 @@ export function summarizeMonth(
   if (isCurrentMonth) {
     const daysElapsed = today.getDate()
     if (daysElapsed >= MIN_DAYS_FOR_PROJECTION) {
-      // Installments and future-dated entries are already known for the whole
-      // month; only everyday spending is extrapolated from the pace so far
-      const known = monthExpenses.filter((e) => e.is_installment || e.date > todayKey)
-      const variable = monthExpenses.filter((e) => !e.is_installment && e.date <= todayKey)
-      projected = (sum(variable, value) / daysElapsed) * daysInMonth + sum(known, value)
+      // Installments, fixed bills and future-dated entries happen once a month;
+      // only everyday spending is extrapolated from the pace so far
+      const isKnown = (e: Expense) => e.is_installment || !!e.recurring_id || e.date > todayKey
+      const known = monthExpenses.filter(isKnown)
+      const variable = monthExpenses.filter((e) => !isKnown(e))
+      projected = (sum(variable, value) / daysElapsed) * daysInMonth + sum(known, value) + sum(pendingBills, value)
     }
   }
 

@@ -167,6 +167,42 @@ describe('supabase/schema.sql', () => {
     await expect(db.query(`SELECT undo_import('${saved.import_id}')`)).rejects.toThrow(/permission denied/)
   })
 
+  it('confirms fixed bills and ties refunds while importing', async () => {
+    await as('authenticated', USER)
+    const addBill = (name: string) =>
+      insertId(`INSERT INTO recurring_transactions (description, amount_cents, day_of_month, start_period) VALUES ('${name}', 500, 5, '2026-12') RETURNING id`)
+    const [rent, gym] = [await addBill('Alquiler'), await addBill('Gimnasio')]
+    // Confirmed on another device while this statement was being reviewed
+    await db.exec(`INSERT INTO expenses (user_id, description, amount_cents, date, recurring_id, recurring_period)
+      VALUES ('${USER}', 'Gimnasio', 500, '2026-12-05', '${gym}', '2026-12')`)
+    await as('authenticated', OTHER)
+    const foreign = await addBill('Ajeno')
+    await as('authenticated', USER)
+    const row = (key: string, cents: number) => ({
+      description: key, amount_cents: cents, exchange_rate: 1000, usd_amount_cents: 1, category_id: null, date: '2026-12-05',
+      transaction_type: cents < 0 ? 'income' : 'expense', is_salary: false, statement_text: key, external_key: key, transfer_with: null,
+    })
+    const payload = {
+      account: { id: null, name: 'Importada', kind: 'wallet', provider: 'mercadopago' }, file_name: 'dic.csv',
+      period_start: '2026-12-01', period_end: '2026-12-31', opening_balance_cents: 0, closing_balance_cents: 0, row_count: 4,
+      rows: [row('rent', 500), row('gym', 500), row('other', 500), row('back', -200)], matches: [], rules: [],
+      bills: [['rent', rent], ['gym', gym], ['other', foreign]].map(([external_key, recurring_id]) => ({ external_key, recurring_id, period: '2026-12' })),
+      refunds: [{ external_key: 'back', payment_key: 'rent' }],
+    }
+    const { rows } = await db.query<{ r: { import_id: string } }>('SELECT save_import($1) AS r', [payload])
+    const saved = await db.query<{ external_key: string; recurring_id: string | null; refunds: string | null }>(
+      `SELECT e.external_key, e.recurring_id, paid.external_key AS refunds FROM expenses e LEFT JOIN expenses paid ON paid.id = e.refund_of
+       WHERE e.import_id = '${rows[0].r.import_id}' ORDER BY e.external_key`
+    )
+    expect(saved.rows).toEqual([
+      { external_key: 'back', recurring_id: null, refunds: 'rent' },
+      { external_key: 'gym', recurring_id: null, refunds: null },
+      { external_key: 'other', recurring_id: null, refunds: null },
+      { external_key: 'rent', recurring_id: rent, refunds: null },
+    ])
+    await expect(db.query(`UPDATE expenses SET refund_of = '${rent}' WHERE external_key = 'rent'`)).rejects.toThrow(/check_refund_income/)
+  })
+
   it('lets the keep-alive job write its timestamp and nothing else', async () => {
     await as('anon', '')
     await db.query('SELECT touch_keepalive()')

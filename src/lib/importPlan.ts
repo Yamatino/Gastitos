@@ -5,6 +5,7 @@ import { addDays, differenceInCalendarDays, isWeekend } from 'date-fns'
 import type { Category, CategoryRule, Expense } from '../services/supabase'
 import { parseExpenseDate } from './dateBuckets'
 import { buildDescriptionIndex, type DescriptionIndex } from './entrySuggestions'
+import { dueDateFor, getPendingRecurring, type PendingRecurring, type RecurringTransaction } from './recurring'
 import type { Movement, Statement } from './statements'
 
 export type Decision = {
@@ -22,6 +23,12 @@ export type PlannedMovement = Movement & {
   tipOf: string | null
   /** The other side of this transfer, already imported from another account */
   counterpart: Expense | null
+  /** The fixed bill this payment settles, so it isn't asked for again */
+  bill: PendingRecurring | null
+  /** False when only the amount and date fit, so the user has to say */
+  billIsSure: boolean
+  /** Key of the payment this refund gives part of back */
+  refundOfKey: string | null
 }
 
 /** The daily interest a file adds to one month, saved as a single row. */
@@ -50,6 +57,12 @@ const POSSIBLE_TOLERANCE = 0.1
 const MIN_TOLERANCE_CENTS = 100
 // People record a salary in the month it's for, not the day it was paid
 const MAX_SALARY_DAYS_APART = 31
+// Bills are often paid well before or after the day they're due
+const MAX_BILL_DAYS_APART = 15
+// Nearer, when nothing but the amount says it's that bill
+const MAX_POSSIBLE_BILL_DAYS_APART = 7
+// A bill changes from month to month, but rarely doubles
+const MAX_BILL_CHANGE = 2
 // Shorter past descriptions match too many things to trust
 const MIN_HISTORY_LENGTH = 4
 
@@ -141,10 +154,76 @@ function findTips(movements: Movement[]): Map<string, Movement> {
 const includesTip = (amountCents: number, order: Movement, tip: Movement | undefined) =>
   !!tip && Math.abs(amountCents + order.cents + tip.cents) < Math.abs(amountCents + order.cents)
 
+/** True when one name has the other whole: "Edesur" and "Pago Edesur Sa". */
+function sharesName(a: string, b: string): boolean {
+  const [short, long] = [words(a).join(' '), words(b).join(' ')].sort((x, y) => x.length - y.length)
+  return short.length >= MIN_HISTORY_LENGTH && ` ${long} `.includes(` ${short} `)
+}
+
+type BillFit = 'sure' | 'possible' | null
+/** How well a movement fits a fixed bill of `amountCents` (signed as saved: positive is money out). */
+type FitBill = (m: Movement, bill: RecurringTransaction, amountCents: number) => BillFit
+
+function billMatcher(expenses: Expense[]): FitBill {
+  // What the statements called each bill in earlier months
+  const texts = new Set(expenses.flatMap((e) => (e.recurring_id && e.statement_text ? [`${e.recurring_id}:${rulePattern(e.statement_text)}`] : [])))
+  return (m, bill, amountCents) => {
+    if (m.kind === 'own' || m.kind === 'card' || m.kind === 'refund' || amountCents > 0 !== m.cents < 0) return null
+    const [low, high] = [Math.abs(amountCents), Math.abs(m.cents)].sort((a, b) => a - b)
+    const isSameAmount = high - low <= Math.max(MIN_TOLERANCE_CENTS, high * MANUAL_TOLERANCE)
+    const isKnownText = texts.has(`${bill.id}:${rulePattern(m.text)}`)
+    // The bank words every transfer alike, so for those the text alone proves nothing
+    const isNamed = sharesName(m.name, bill.description) || (isKnownText && m.kind === 'purchase')
+    if ((isNamed && high <= low * MAX_BILL_CHANGE) || (isKnownText && isSameAmount)) return 'sure'
+    return isSameAmount ? 'possible' : null
+  }
+}
+
+const daysApart = (a: string, b: string) => Math.abs(differenceInCalendarDays(parseExpenseDate(a), parseExpenseDate(b)))
+
+/** Pairs movements with the bills still to be confirmed, surest first and then closest date. */
+function findBills(movements: Movement[], pending: PendingRecurring[], rate: number, fit: FitBill) {
+  const pairs = movements.flatMap((m) =>
+    pending.flatMap((bill) => {
+      const { recurring } = bill
+      const cents = recurring.amount_cents * (recurring.currency === 'USD' ? rate : 1)
+      const result = fit(m, recurring, recurring.transaction_type === 'income' ? -cents : cents)
+      const isSure = result === 'sure'
+      const days = daysApart(m.date, bill.dueDate)
+      return result && days <= (isSure ? MAX_BILL_DAYS_APART : MAX_POSSIBLE_BILL_DAYS_APART) ? [{ m, bill, isSure, days }] : []
+    })
+  )
+  pairs.sort((a, b) => Number(b.isSure) - Number(a.isSure) || a.days - b.days)
+
+  const found = new Map<string, { bill: PendingRecurring; isSure: boolean }>()
+  const used = new Set<PendingRecurring>()
+  for (const { m, bill, isSure } of pairs) {
+    if (found.has(m.key) || used.has(bill)) continue
+    found.set(m.key, { bill, isSure })
+    used.add(bill)
+  }
+  return found
+}
+
+/** What a movement is when it settles this bill. */
+export const billDecision = ({ recurring }: PendingRecurring): Decision => ({
+  type: recurring.transaction_type,
+  categoryId: recurring.transaction_type === 'expense' ? recurring.category_id : null,
+})
+
+/** The payment a partial refund belongs to: Mercado Pago gives both the same reference. */
+function refundedPayment(refund: Movement, movements: Movement[], saved: Map<string, Expense>): string | null {
+  const reference = refund.key.split(':')[0]
+  if (refund.kind !== 'refund' || !reference) return null
+  const payment = movements.find((m) => m.cents < 0 && m.key.split(':')[0] === reference)
+  return payment?.key ?? [...saved.keys()].find((key) => key.startsWith(`${reference}:-`)) ?? null
+}
+
 type ManualMatch = { expense: Expense; isSure: boolean }
 
 /** Pairs movements with hand-entered rows, closest amount first and then closest date. */
-function findManualEntries(movements: Movement[], tips: Map<string, Movement>, expenses: Expense[]): Map<string, ManualMatch> {
+function findManualEntries(movements: Movement[], tips: Map<string, Movement>, expenses: Expense[], recurring: RecurringTransaction[], fit: FitBill): Map<string, ManualMatch> {
+  const templates = new Map(recurring.map((r) => [r.id, r]))
   const candidates = expenses.filter((e) => !e.account_id && !e.is_installment && e.transaction_type !== 'transfer')
   // Transfers and card payments count in no total, so leaving out a hand-entered one
   // does no harm, while an expense of the same amount would be wrongly replaced
@@ -155,6 +234,12 @@ function findManualEntries(movements: Movement[], tips: Map<string, Movement>, e
       // Saved amounts are positive when money goes out, the opposite of a statement
       const difference = Math.abs(expense.amount_cents + cents)
       const isSure = difference <= Math.max(MIN_TOLERANCE_CENTS, Math.abs(cents) * MANUAL_TOLERANCE)
+      // A bill confirmed from Inicio with last month's amount, and now here with the real one
+      const template = expense.recurring_id && templates.get(expense.recurring_id)
+      if (template && expense.recurring_period && fit(m, template, expense.amount_cents) === 'sure') {
+        const days = Math.min(daysApart(m.date, expense.date), daysApart(m.date, dueDateFor(expense.recurring_period, template.day_of_month)))
+        if (days <= MAX_BILL_DAYS_APART) return [{ m, expense, days, isSure: true, rank: difference <= MIN_TOLERANCE_CENTS ? 0 : 1 }]
+      }
       if (!isSure && (m.kind !== 'purchase' || difference > Math.abs(cents) * POSSIBLE_TOLERANCE)) return []
       const isSalary = m.kind === 'salary' && expense.is_salary
       const days = isSalary
@@ -213,8 +298,12 @@ export function buildImportPlan(input: {
   categories: Category[]
   rules: CategoryRule[]
   ownerName?: string
+  recurring?: RecurringTransaction[]
+  /** Today's dollar, to recognize bills set in dollars */
+  exchangeRate?: number
+  today?: Date
 }): ImportPlan {
-  const { statement, accountId, expenses, categories, ownerName } = input
+  const { statement, accountId, expenses, categories, ownerName, recurring = [], exchangeRate = 0, today } = input
   const saved = new Map(
     expenses.filter((e) => accountId && e.account_id === accountId && e.external_key).map((e) => [e.external_key as string, e])
   )
@@ -232,7 +321,9 @@ export function buildImportPlan(input: {
   const freshKeys = new Set(fresh.map((m) => m.key))
   const cancelled = cancelledKeys(fresh)
   const freshTips = new Map(Array.from(tips).filter(([, tip]) => freshKeys.has(tip.key)))
-  const manual = findManualEntries(fresh.filter((m) => !cancelled.has(m.key)), freshTips, expenses)
+  const fit = billMatcher(expenses)
+  const open = fresh.filter((m) => !cancelled.has(m.key))
+  const manual = findManualEntries(open, freshTips, expenses, recurring, fit)
   const tipOf = new Map(
     Array.from(freshTips).flatMap(([orderKey, tip]) => {
       const match = manual.get(orderKey)
@@ -241,6 +332,12 @@ export function buildImportPlan(input: {
     })
   )
   tipOf.forEach((_, tipKey) => manual.delete(tipKey))
+  const bills = findBills(
+    open.filter((m) => !tipOf.has(m.key) && !manual.get(m.key)?.expense.recurring_id),
+    getPendingRecurring(recurring, expenses, today),
+    exchangeRate,
+    fit
+  )
 
   const rules = new Map(input.rules.map((r) => [r.pattern, r]))
   const index = buildDescriptionIndex(expenses, 'expense')
@@ -257,9 +354,14 @@ export function buildImportPlan(input: {
 
   return {
     movements: fresh.map((m) => {
+      const found = bills.get(m.key)
+      // Asking about the entry and the bill at once would be too much: only a sure one stays
+      const bill = found && (found.isSure || !manual.has(m.key)) ? found : null
       const suggestion: Decision = cancelled.has(m.key)
         ? { type: 'skip', categoryId: null }
-        : suggest(m, rules, index, categoryIds, ownerName)
+        : bill?.isSure
+          ? billDecision(bill.bill)
+          : suggest(m, rules, index, categoryIds, ownerName)
       return {
         ...m,
         suggestion,
@@ -267,6 +369,9 @@ export function buildImportPlan(input: {
         manualIsSure: manual.get(m.key)?.isSure ?? false,
         tipOf: tipOf.get(m.key) ?? null,
         counterpart: suggestion.type === 'transfer' ? takeCounterpart(m) : null,
+        bill: bill?.bill ?? null,
+        billIsSure: bill?.isSure ?? false,
+        refundOfKey: cancelled.has(m.key) ? null : refundedPayment(m, regular, saved),
       }
     }),
     yields,
@@ -286,6 +391,8 @@ export type SaveImportInput = {
   decisions: Map<string, Decision>
   /** Movement keys the user said are not the entry made by hand */
   notManual: Set<string>
+  /** Movement keys the user said are not that fixed bill */
+  notBill: Set<string>
   /** Statement texts whose choice should be used next time */
   remember: Set<string>
   rateFor: RateByDate
@@ -293,7 +400,7 @@ export type SaveImportInput = {
 
 /** Builds the payload for the save_import database function. */
 export function buildImportPayload(input: SaveImportInput) {
-  const { statement, plan, decisions, notManual, remember, rateFor } = input
+  const { statement, plan, decisions, notManual, notBill, remember, rateFor } = input
   const money = (cents: number, date: string) => {
     const rate = rateFor(date)
     return { amount_cents: -cents, exchange_rate: rate, usd_amount_cents: Math.round(-cents / rate) }
@@ -351,5 +458,15 @@ export function buildImportPayload(input: SaveImportInput) {
       .filter(isMatched)
       .map((m) => ({ expense_id: m.manual!.id, statement_text: m.text, external_key: m.key })),
     rules: Array.from(rules.values()),
+    // Marks the month of each fixed bill as confirmed
+    bills: [
+      ...added.map(({ m, decision }) => ({ m, type: decision.type })),
+      ...plan.movements.filter(isMatched).map((m) => ({ m, type: m.manual!.transaction_type })),
+    ].flatMap(({ m, type }) =>
+      m.bill && !notBill.has(m.key) && type === m.bill.recurring.transaction_type
+        ? [{ external_key: m.key, recurring_id: m.bill.recurring.id, period: m.bill.period }]
+        : []
+    ),
+    refunds: added.flatMap(({ m, decision }) => (m.refundOfKey && decision.type === 'income' ? [{ external_key: m.key, payment_key: m.refundOfKey }] : [])),
   }
 }

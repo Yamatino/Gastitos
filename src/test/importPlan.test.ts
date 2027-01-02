@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildImportPayload, buildImportPlan, weekdaysApart, type Decision } from '../lib/importPlan'
+import type { RecurringTransaction } from '../lib/recurring'
 import type { Movement, Statement } from '../lib/statements'
 import type { Category, CategoryRule, Expense } from '../services/supabase'
 
@@ -22,7 +23,7 @@ const payloadFor = (movements: Movement[], expenses: Expense[] = [], choices: [s
   const statement = statementOf(...movements)
   return buildImportPayload({
     account: { id: 'mp' }, fileName: 'dic.csv', statement, plan: planFor(movements, expenses), decisions: new Map(choices),
-    notManual: new Set(notManual), remember: new Set(remember), rateFor: () => 1000,
+    notManual: new Set(notManual), notBill: new Set(), remember: new Set(remember), rateFor: () => 1000,
   })
 }
 
@@ -143,6 +144,72 @@ describe('daily interest', () => {
     expect(next.yields).toEqual([{ key: 'yield:2026-12-03', cents: 50, count: 1, date: '2026-12-03', text: 'Rendimientos, días 03' }])
     expect(next.alreadyImported).toBe(1)
     expect(planFor([day('2026-12-01', 100)], [saved])).toMatchObject({ yields: [], alreadyImported: 1 })
+  })
+})
+
+describe('fixed bills', () => {
+  const rent: RecurringTransaction = {
+    id: 'r1', user_id: 'u', description: 'Expensas', amount_cents: 500000, currency: 'ARS', transaction_type: 'expense', category_id: 'c2',
+    payment_method: 'debit', is_salary: false, day_of_month: 10, start_period: '2026-12', skipped_periods: [], active: true, created_at: '',
+  }
+  const today = new Date(2026, 11, 31)
+  const input = (movements: Movement[], expenses: Expense[] = [], recurring = [rent]) =>
+    ({ statement: statementOf(...movements), accountId: 'mp', expenses, categories, rules: [], recurring, exchangeRate: 1000, today })
+  const planned = (m: Partial<Movement>, expenses: Expense[] = [], recurring = [rent]) =>
+    buildImportPlan(input([movement(m)], expenses, recurring)).movements[0]
+  const payload = (m: Partial<Movement>, expenses: Expense[] = [], notBill: string[] = [], choices: [string, Decision][] = []) => {
+    const all = input([movement(m)], expenses)
+    return buildImportPayload({
+      account: { id: 'mp' }, fileName: 'dic.csv', statement: all.statement, plan: buildImportPlan(all), decisions: new Map(choices),
+      notManual: new Set(), notBill: new Set(notBill), remember: new Set(), rateFor: () => 1000,
+    })
+  }
+
+  it('are recognized by name even when the amount changed, and confirm their month', () => {
+    const named = { name: 'Expensas Torre Sur', cents: -650000, date: '2026-12-03' }
+    expect(planned(named)).toMatchObject({ billIsSure: true, bill: { period: '2026-12' }, suggestion: { type: 'expense', categoryId: 'c2' } })
+    expect(payload(named).bills).toEqual([{ external_key: 'k1', recurring_id: 'r1', period: '2026-12' }])
+    expect(payload(named, [], ['k1']).bills).toEqual([])
+    expect(payload(named, [], [], [['k1', { type: 'skip', categoryId: null }]]).bills).toEqual([])
+  })
+
+  it('are only asked about when nothing but the amount fits', () => {
+    expect(planned({})).toMatchObject({ billIsSure: false, bill: { period: '2026-12' } })
+    expect(planned({ date: '2026-12-20' }).bill).toBeNull()
+    expect(planned({ cents: -450000 }).bill).toBeNull()
+    expect(planned({ kind: 'own' }).bill).toBeNull()
+  })
+
+  it('learn what the statement calls them, except for generic transfers', () => {
+    const november = expense({ recurring_id: 'r1', recurring_period: '2026-11', account_id: 'mp', external_key: 'x', date: '2026-11-10', statement_text: 'Pago Cafe Luna' })
+    expect(planned({ cents: -600000 }, [november]).billIsSure).toBe(true)
+    expect(planned({ cents: -600000, kind: 'sent' }, [november]).bill).toBeNull()
+  })
+
+  it('are not added again when already confirmed with another amount', () => {
+    const confirmed = expense({ description: 'Expensas', recurring_id: 'r1', recurring_period: '2026-12', date: '2026-12-10' })
+    const plan = planned({ name: 'Expensas', cents: -650000, date: '2026-12-15' }, [confirmed])
+    expect(plan).toMatchObject({ manual: { id: 'e1' }, manualIsSure: true, bill: null })
+  })
+
+  it('are confirmed when they match an entry typed by hand', () => {
+    const typed = expense({ description: 'expensas dic' })
+    expect(payload({ name: 'Expensas' }, [typed])).toMatchObject({ rows: [], matches: [{ expense_id: 'e1' }], bills: [{ recurring_id: 'r1' }] })
+  })
+
+  it('set in dollars use the current rate', () => {
+    expect(planned({ name: 'Expensas', cents: -550000 }, [], [{ ...rent, currency: 'USD', amount_cents: 500 }]).billIsSure).toBe(true)
+  })
+})
+
+describe('partial refunds', () => {
+  const back = movement({ key: '9:200', cents: 200, kind: 'refund', text: 'Devolución de pago X' })
+
+  it('point at their payment, from this file or an earlier one', () => {
+    expect(payloadFor([movement({ key: '9:-500', cents: -500 }), back]).refunds).toEqual([{ external_key: '9:200', payment_key: '9:-500' }])
+    const saved = expense({ account_id: 'mp', external_key: '9:-500', amount_cents: 500 })
+    expect(payloadFor([back], [saved]).refunds).toEqual([{ external_key: '9:200', payment_key: '9:-500' }])
+    expect(payloadFor([back]).refunds).toEqual([])
   })
 })
 
