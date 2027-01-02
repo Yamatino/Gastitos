@@ -41,6 +41,8 @@ export type Expense = {
   statement_text?: string | null
   external_key?: string | null
   transfer_group_id?: string | null
+  /** On income: the expense this money pays back (see lib/refunds) */
+  refund_of?: string | null
 }
 
 export type Account = {

@@ -116,6 +116,7 @@ export async function createExpense(expenseData: {
   is_salary?: boolean;
   recurring_id?: string | null;
   recurring_period?: string | null;
+  refund_of?: string | null;
 }): Promise<Expense> {
   const result = await queryWithTimeout(async () => {
     return supabase
@@ -155,6 +156,7 @@ export async function updateExpense(
     original_currency: 'ARS' | 'USD' | null;
     original_amount_cents: number | null;
     transfer_group_id: null;
+    refund_of: string | null;
   }>
 ): Promise<Expense> {
   const result = await queryWithTimeout(async () => {

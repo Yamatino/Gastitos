@@ -72,6 +72,18 @@ export function getPendingRecurring(
   return pending.sort((a, b) => a.dueDate.localeCompare(b.dueDate))
 }
 
+/** Bills of a month still to be confirmed, as the expenses they're expected to become. */
+export function expectedBills(recurrings: RecurringTransaction[], expenses: Expense[], month: Date, rate: number, today: Date = new Date()): Expense[] {
+  return getPendingRecurring(recurrings, expenses, today)
+    .filter((p) => p.period === toPeriod(month) && p.recurring.transaction_type === 'expense')
+    .map((p) => ({
+      ...buildConfirmedExpense(p, p.recurring.amount_cents, rate, p.recurring.user_id, today),
+      id: `${p.recurring.id}:${p.period}`,
+      created_at: '',
+      updated_at: '',
+    }))
+}
+
 export type ConfirmedExpenseInput = Omit<Expense, 'id' | 'created_at' | 'updated_at'>
 
 /**

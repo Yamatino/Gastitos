@@ -1,5 +1,6 @@
 import { useMoney } from '../hooks/useMoney'
 import { stripInstallmentSuffix } from '../lib/installments'
+import { applyRefunds } from '../lib/refunds'
 import type { Expense } from '../services/supabase'
 import { useDataStore } from '../stores/dataStore'
 import { useUIStore } from '../stores/uiStore'
@@ -15,18 +16,22 @@ const TYPES = {
 export function TransactionRow({ expense }: { expense: Expense }) {
   const categories = useDataStore((s) => s.categories)
   const accounts = useDataStore((s) => s.importData?.accounts)
+  const { refunded, targets } = useDataStore((s) => applyRefunds(s.expenses))
   const setEntry = useUIStore((s) => s.setEntry)
   const { value, format } = useMoney()
 
   const type = expense.transaction_type
   const category = categories.find((c) => c.id === expense.category_id)
   const isUncategorized = type === 'expense' && !category
-  const icon = type === 'expense' ? (category?.icon ?? '❔') : type === 'income' && expense.is_salary ? '💰' : TYPES[type].icon
-  const label = type === 'expense' ? (category?.name ?? 'Elegir categoría') : type === 'income' && expense.is_salary ? 'Sueldo' : TYPES[type].label
+  const paidBack = refunded.get(expense.id)
+  const refundOf = targets.get(expense.id)
+  const icon = refundOf ? '↩️' : type === 'expense' ? (category?.icon ?? '❔') : type === 'income' && expense.is_salary ? '💰' : TYPES[type].icon
+  const label = refundOf ? `Devolución de ${stripInstallmentSuffix(refundOf.description)}` : type === 'expense' ? (category?.name ?? 'Elegir categoría') : type === 'income' && expense.is_salary ? 'Sueldo' : TYPES[type].label
   const account = accounts?.find((a) => a.id === expense.account_id)?.name
   const details = [
     label,
     type !== 'transfer' && (account ?? (expense.payment_method === 'credit' && 'Crédito')),
+    !!paidBack && `te devolvieron ${format(Math.round(value(expense) * (paidBack / expense.amount_cents)))}`,
     expense.is_installment && `cuota ${expense.installment_number} de ${expense.total_installments}`,
   ].filter(Boolean)
   const tone = type === 'income' ? 'text-success' : type === 'transfer' ? 'text-muted-foreground' : ''

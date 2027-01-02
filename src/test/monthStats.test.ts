@@ -94,6 +94,18 @@ describe('summarizeMonth', () => {
     expect(s.spentToDate).toBe(10000)
   })
 
+  it('counts fixed bills once, confirmed or not', () => {
+    const s = summarizeMonth(
+      [tx({ amount_cents: 300000, date: '2026-10-01', recurring_id: 'rent' }), tx({ amount_cents: 10000, date: '2026-10-03' })],
+      october,
+      ars,
+      today,
+      [tx({ amount_cents: 20000, date: '2026-10-10' })]
+    )
+    expect(s.projected).toBe(300000 + 31000 + 20000)
+    expect(s.spent).toBe(310000) // a bill not confirmed yet isn't spent
+  })
+
   it('has no projection for future months', () => {
     const s = summarizeMonth([tx({ date: '2026-11-10', is_installment: true })], new Date(2026, 10, 1), ars, today)
     expect(s.isFutureMonth).toBe(true)

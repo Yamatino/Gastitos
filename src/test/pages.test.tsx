@@ -65,6 +65,21 @@ describe('Inicio', () => {
     expect(screen.getByText('Te queda').nextSibling).toHaveTextContent('$ 4.749,50')
   })
 
+  it('takes what came back off the expense, in the month it was spent', () => {
+    useDataStore.setState({
+      expenses: [
+        tx({ id: 'dinner', description: 'Cena', amount_cents: 40000 }),
+        tx({ description: 'De Ana', transaction_type: 'income', amount_cents: -15000, category_id: null, refund_of: 'dinner' }),
+        tx({ description: 'Sueldo', transaction_type: 'income', amount_cents: -100000, category_id: null, is_salary: true }),
+      ],
+    })
+    render(<HomePage />)
+    expect(screen.getByText('Gastaste').closest('section')).toHaveTextContent(/\$\s250/)
+    expect(screen.getByText('Ingresos').nextSibling).toHaveTextContent(/^\$\s1\.000$/)
+    expect(screen.getByText('Devolución de Cena')).toBeInTheDocument()
+    expect(screen.getByText(/te devolvieron \$\s150/)).toBeInTheDocument()
+  })
+
   it('takes you to the expenses without a category', async () => {
     render(<HomePage />)
     expect(screen.getByText('1 gasto sin categoría')).toBeInTheDocument()

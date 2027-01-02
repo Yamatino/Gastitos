@@ -194,6 +194,9 @@ CREATE TABLE public.expenses (
     external_key TEXT,
     -- Shared by both sides of a transfer between own accounts
     transfer_group_id UUID,
+    -- On income: the expense this money pays back. Not a foreign key, so deleting that expense
+    -- and undoing it keeps the link. While the expense is missing, this is ordinary income.
+    refund_of UUID,
     created_at TIMESTAMP DEFAULT NOW(),
     updated_at TIMESTAMP DEFAULT NOW(),
     CONSTRAINT check_amount_cents_sign CHECK (
@@ -207,6 +210,7 @@ CREATE TABLE public.expenses (
     CONSTRAINT expenses_account_external_key UNIQUE (account_id, external_key),
     CONSTRAINT check_external_key_account CHECK (external_key IS NULL OR account_id IS NOT NULL),
     CONSTRAINT check_transfer_group CHECK (transfer_group_id IS NULL OR transaction_type = 'transfer'),
+    CONSTRAINT check_refund_income CHECK (refund_of IS NULL OR transaction_type = 'income'),
     CONSTRAINT check_installments_range CHECK (
         is_installment = false OR
         (is_installment = true AND total_installments BETWEEN 1 AND 24)
@@ -408,6 +412,26 @@ BEGIN
             WHERE account_id = v_account AND external_key = v_row.external_key AND transaction_type = 'transfer';
         END IF;
     END LOOP;
+
+    -- A fixed bill found in the statement is that month confirmed, so it isn't asked for again.
+    -- Skipped when it was confirmed meanwhile. Undoing the import deletes the row and with it
+    -- the link; a row entered by hand keeps it, because it still is that bill.
+    UPDATE expenses e
+    SET recurring_id = t.id, recurring_period = b.period
+    FROM jsonb_to_recordset(p->'bills') AS b(external_key TEXT, recurring_id UUID, period TEXT)
+    JOIN recurring_transactions t ON t.id = b.recurring_id AND t.user_id = v_user
+    WHERE e.account_id = v_account AND e.external_key = b.external_key AND e.user_id = v_user
+      AND e.recurring_id IS NULL AND e.transaction_type = t.transaction_type
+      AND NOT EXISTS (SELECT 1 FROM expenses c WHERE c.recurring_id = t.id AND c.recurring_period = b.period);
+
+    -- Partial refunds, tied to the payment from this statement or an earlier one
+    UPDATE expenses e
+    SET refund_of = paid.id
+    FROM jsonb_to_recordset(p->'refunds') AS r(external_key TEXT, payment_key TEXT)
+    JOIN expenses paid ON paid.account_id = v_account AND paid.external_key = r.payment_key
+                      AND paid.user_id = v_user AND paid.transaction_type = 'expense'
+    WHERE e.account_id = v_account AND e.external_key = r.external_key AND e.user_id = v_user
+      AND e.transaction_type = 'income';
 
     INSERT INTO category_rules (user_id, pattern, transaction_type, category_id)
     SELECT v_user, r.pattern, r.transaction_type, r.category_id

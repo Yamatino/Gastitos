@@ -85,6 +85,31 @@ describe('ImportSheet', () => {
     expect(saveImport).not.toHaveBeenCalled()
   })
 
+  it('asks about a payment that could be a fixed bill, and confirms it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 31) })
+    try {
+      useDataStore.setState({
+        expenses: [],
+        recurring: [{
+          id: 'r1', user_id: 'u1', description: 'Club', amount_cents: 3000, currency: 'ARS', transaction_type: 'expense', category_id: 'c1', payment_method: 'debit',
+          is_salary: false, day_of_month: 5, start_period: '2026-12', skipped_periods: [], active: true, created_at: '',
+        }],
+      })
+      render(<ImportSheet onClose={vi.fn()} />)
+      await upload(FILE)
+      const choice = within(await screen.findByRole('group', { name: 'Libreria, 3 dic' }))
+      expect(choice.getByRole('button', { name: 'Es otro' })).toHaveAttribute('aria-pressed', 'true')
+      await userEvent.click(choice.getByRole('button', { name: 'Es el mismo' }))
+      expect(screen.getByLabelText('Qué es Libreria')).toHaveValue('expense:c1')
+      await userEvent.click(screen.getByRole('button', { name: 'Importar 3 movimientos' }))
+      await screen.findByText(/está al día/)
+      expect(vi.mocked(saveImport).mock.calls[0][0].bills).toEqual([{ external_key: '3:-3000', recurring_id: 'r1', period: '2026-12' }])
+    } finally {
+      vi.useRealTimers()
+      useDataStore.setState({ recurring: [] })
+    }
+  })
+
   it('explains a file it cannot read', async () => {
     render(<ImportSheet onClose={vi.fn()} />)
     await upload('hola,chau\n1,2')

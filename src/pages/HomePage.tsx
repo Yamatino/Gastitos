@@ -14,7 +14,7 @@ import { isInMonth, parseExpenseDate, toDateKey } from '../lib/dateBuckets'
 import { accountsToImport, longDay } from '../lib/importStatus'
 import { percentChange, summarizeMonth } from '../lib/monthStats'
 import { getPendingRecurring } from '../lib/recurring'
-import type { Expense } from '../services/supabase'
+import { applyRefunds } from '../lib/refunds'
 import { useDataStore } from '../stores/dataStore'
 import { useUIStore } from '../stores/uiStore'
 import { useUserStore } from '../stores/userStore'
@@ -37,7 +37,7 @@ export function HomePage() {
     <div className="space-y-4">
       <MonthHeader />
       <MonthSummary month={month} />
-      <TodoCard inMonth={inMonth} />
+      <TodoCard month={month} />
       <Card
         title="Últimos movimientos"
         aside={
@@ -63,7 +63,7 @@ function MonthSummary({ month }: { month: Date }) {
   const { toggleHideTotalAmount, toggleShowUsd } = useUserStore()
   const { value, format: money, showUsd, hidden } = useMoney()
 
-  const s = summarizeMonth(expenses, month, value)
+  const s = summarizeMonth(applyRefunds(expenses).totals, month, value)
   const left = s.income - s.spent - s.savings
   const change = percentChange(s.spentToDate, s.previousSpent)
   const previousName = format(subMonths(month, 1), 'MMMM', { locale: es })
@@ -125,14 +125,16 @@ function Figure({ label, tone = 'text-muted-foreground', children }: { label: st
 }
 
 /** What needs the user: statements to import, expenses without category, bills to confirm. */
-function TodoCard({ inMonth }: { inMonth: Expense[] }) {
+function TodoCard({ month }: { month: Date }) {
   const { importData, recurring, expenses } = useDataStore()
   const { setIsImportOpen, showMovements } = useUIStore()
   const { value, format: money } = useMoney()
 
   const toImport = importData ? accountsToImport(importData) : []
   const hasNoImports = importData?.imports.length === 0
-  const uncategorized = inMonth.filter((e) => e.transaction_type === 'expense' && !e.category_id)
+  const uncategorized = applyRefunds(expenses).totals.filter(
+    (e) => e.transaction_type === 'expense' && !e.category_id && isInMonth(parseExpenseDate(e.date), month)
+  )
   const pending = getPendingRecurring(recurring, expenses)
   if (toImport.length + uncategorized.length + pending.length === 0 && !hasNoImports) return null
 

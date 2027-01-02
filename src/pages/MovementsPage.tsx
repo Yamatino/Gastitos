@@ -12,6 +12,7 @@ import { useMoney } from '../hooks/useMoney'
 import { useMonth } from '../hooks/useMonth'
 import { NO_CATEGORY } from '../lib/categoryAggregation'
 import { isInMonth, parseExpenseDate } from '../lib/dateBuckets'
+import { applyRefunds } from '../lib/refunds'
 import { countActiveFilters, EMPTY_FILTERS, matchesFilters } from '../lib/transactionFilters'
 import { formatAmountInput, parseAmountInput, toAmountInput } from '../lib/utils'
 import type { Expense } from '../services/supabase'
@@ -49,7 +50,10 @@ export function MovementsPage() {
     .filter((e) => matchesFilters(e, filters))
     .sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at))
   const visible = matches.slice(0, MAX_ROWS)
-  const spent = matches.filter((e) => e.transaction_type === 'expense').reduce((sum, e) => sum + value(e), 0)
+  const matchIds = new Set(matches.map((e) => e.id))
+  const spent = applyRefunds(expenses)
+    .totals.filter((e) => e.transaction_type === 'expense' && matchIds.has(e.id))
+    .reduce((sum, e) => sum + value(e), 0)
 
   const days = new Map<string, Expense[]>()
   visible.forEach((e) => days.set(e.date, [...(days.get(e.date) ?? []), e]))
