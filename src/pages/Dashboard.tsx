@@ -15,6 +15,7 @@ import { AddTransactionModal } from '../components/AddTransactionModal'
 import { MoreActionsMenu } from '../components/MoreActionsMenu'
 import { SummaryView } from '../components/SummaryView'
 import { BudgetManager } from '../components/BudgetManager'
+import { ImportModal } from '../components/ImportModal'
 import { RecurringManager } from '../components/RecurringManager'
 import { RecurringPendingCard } from '../components/RecurringPendingCard'
 import { useToastStore } from '../stores/toastStore'
@@ -110,6 +111,7 @@ export function Dashboard() {
   // Track previous user ID to prevent unnecessary re-runs
   const prevUserIdRef = useRef<string | undefined>(undefined)
   const [isLocalLoading, setIsLocalLoading] = useState(false)
+  const [isImportOpen, setIsImportOpen] = useState(false)
   
   const loadData = (userId: string) => {
     setIsLocalLoading(true)
@@ -228,6 +230,7 @@ export function Dashboard() {
       let typeLabel = 'Gasto'
       if (e.transaction_type === 'income') typeLabel = e.is_salary ? 'Salario' : 'Ingreso'
       if (e.transaction_type === 'savings') typeLabel = 'Ahorro'
+      if (e.transaction_type === 'transfer') typeLabel = 'Transferencia'
       
       return [
         e.date,
@@ -628,6 +631,7 @@ export function Dashboard() {
               />
             </div>
             <MoreActionsMenu
+              onImportClick={() => setIsImportOpen(true)}
               onBudgetsClick={() => setIsBudgetManagerOpen(true)}
               onRecurringClick={() => setIsRecurringManagerOpen(true)}
               onExportClick={exportToCSV}
@@ -721,7 +725,7 @@ export function Dashboard() {
           {showFilters && (
             <div className="glass-card rounded-2xl p-4 space-y-4">
               <FilterGroup label="Tipo">
-                {([['expense', 'Gastos'], ['income', 'Ingresos'], ['savings', 'Ahorro']] as const).map(([type, label]) => (
+                {([['expense', 'Gastos'], ['income', 'Ingresos'], ['savings', 'Ahorro'], ['transfer', 'Transferencias']] as const).map(([type, label]) => (
                   <FilterChip
                     key={type}
                     selected={filters.types.includes(type)}
@@ -841,6 +845,8 @@ export function Dashboard() {
                       } else if (expense.transaction_type === 'savings') {
                         icon = '💎'
                         color = 'hsl(var(--primary))'
+                      } else if (expense.transaction_type === 'transfer') {
+                        icon = '🔁'
                       }
                       
                       return (
@@ -871,6 +877,9 @@ export function Dashboard() {
                           if (expense.transaction_type === 'savings') {
                             return 'Ahorro'
                           }
+                          if (expense.transaction_type === 'transfer') {
+                            return 'Transferencia propia, no suma'
+                          }
                           const category = categories.find(c => c.id === expense.category_id)
                           return category?.name || 'Sin categoría'
                         })()} • {formatRowDate(expense.date)}
@@ -879,7 +888,8 @@ export function Dashboard() {
                     <div className="shrink-0 text-right">
                       <p className={`font-semibold font-amount whitespace-nowrap ${
                         expense.transaction_type === 'income' ? 'text-success' :
-                        expense.transaction_type === 'savings' ? 'text-primary' : 'text-foreground'
+                        expense.transaction_type === 'savings' ? 'text-primary' :
+                        expense.transaction_type === 'transfer' ? 'text-muted-foreground' : 'text-foreground'
                       }`}>
                         {expense.transaction_type === 'income' ? '+' : ''}
                         {/* No ",00" here: on narrow phones that width goes to the description */}
@@ -930,7 +940,7 @@ export function Dashboard() {
                 className="fixed z-50 w-44 glass-card rounded-xl border border-border shadow-2xl overflow-hidden py-1"
                 style={{ left: rowMenu.x, top: rowMenu.y }}
               >
-                {!rowMenu.expense._isInstallmentGroup && (
+                {!rowMenu.expense._isInstallmentGroup && rowMenu.expense.transaction_type !== 'transfer' && (
                   <button
                     type="button"
                     role="menuitem"
@@ -1032,6 +1042,7 @@ export function Dashboard() {
         isOpen={isBudgetManagerOpen}
         onClose={() => setIsBudgetManagerOpen(false)}
       />
+      <ImportModal isOpen={isImportOpen} onClose={() => setIsImportOpen(false)} />
       <RecurringManager
         isOpen={isRecurringManagerOpen}
         onClose={() => setIsRecurringManagerOpen(false)}

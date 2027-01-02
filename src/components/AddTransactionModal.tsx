@@ -105,7 +105,8 @@ export function AddTransactionModal({ isOpen, onClose, onSuccess, categories, ed
         ? editingExpense.original_amount_cents
         : Math.abs(editingExpense.amount_cents)
 
-      setActiveTab(editingExpense.transaction_type)
+      // Transfers can't be edited here; the list doesn't offer it
+      setActiveTab(editingExpense.transaction_type === 'transfer' ? 'expense' : editingExpense.transaction_type)
       setAmount(formatNumberWithDots(String(Math.round(originalCents / 100))))
       setDescription(editingExpense.description)
       setCategoryId(editingExpense.category_id || '')

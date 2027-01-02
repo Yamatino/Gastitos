@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest'
+import { buildImportPayload, buildImportPlan, weekdaysApart, type Decision } from '../lib/importPlan'
+import type { Movement, Statement } from '../lib/statements'
+import type { Category, CategoryRule, Expense } from '../services/supabase'
+
+const movement = (over: Partial<Movement>): Movement => ({
+  key: 'k1', date: '2026-12-09', text: 'Pago Cafe Luna', name: 'Cafe Luna', kind: 'purchase', cents: -500000, ...over,
+})
+const statementOf = (...movements: Movement[]): Statement => ({
+  provider: 'mercadopago', movements, periodStart: '2026-12-01', periodEnd: '2026-12-31', openingCents: 0, closingCents: 0, balanced: true,
+})
+const expense = (over: Partial<Expense>): Expense => ({
+  id: 'e1', user_id: 'u', description: 'Algo', amount_cents: 500000, currency: 'ARS', exchange_rate: 1000, usd_amount_cents: 500,
+  category_id: 'c1', payment_method: 'debit', is_installment: false, installment_group_id: null, installment_number: null,
+  total_installments: null, installment_amount_cents: null, date: '2026-12-09', status: 'paid', created_at: '', updated_at: '',
+  transaction_type: 'expense', is_salary: false, ...over,
+})
+const categories = [{ id: 'c1', name: 'Salidas' }, { id: 'c2', name: 'Hogar' }] as Category[]
+const planFor = (movements: Movement[], expenses: Expense[] = [], rules: CategoryRule[] = [], ownerName?: string) =>
+  buildImportPlan({ statement: statementOf(...movements), accountId: 'mp', expenses, categories, rules, ownerName })
+const payloadFor = (movements: Movement[], expenses: Expense[] = [], choices: [string, Decision][] = [], remember: string[] = [], notManual: string[] = []) => {
+  const statement = statementOf(...movements)
+  return buildImportPayload({
+    account: { id: 'mp' }, fileName: 'dic.csv', statement, plan: planFor(movements, expenses), decisions: new Map(choices),
+    notManual: new Set(notManual), remember: new Set(remember), rateFor: () => 1000,
+  })
+}
+
+it('counts only weekdays between two dates, in either order', () => {
+  expect(weekdaysApart('2026-12-05', '2026-12-09')).toBe(3) // Saturday to Wednesday
+  expect(weekdaysApart('2026-12-09', '2026-12-05')).toBe(3)
+  expect(weekdaysApart('2026-12-05', '2026-12-06')).toBe(0)
+})
+
+describe('entries made by hand', () => {
+  const manualOf = (m: Partial<Movement>, e: Partial<Expense>) => planFor([movement(m)], [expense(e)]).movements[0].manual
+
+  it('finds them with another name, a rounded amount or a nearby date', () => {
+    expect(manualOf({}, {})).not.toBeNull()
+    expect(manualOf({ cents: -498000 }, {})).not.toBeNull()
+    expect(manualOf({}, { date: '2026-12-05' })).not.toBeNull()
+  })
+
+  it('leaves out other amounts, far dates, installments, the opposite sign and already imported rows', () => {
+    expect(manualOf({ cents: -450000 }, {})).toBeNull()
+    expect(manualOf({}, { date: '2026-12-01' })).toBeNull()
+    expect(manualOf({}, { is_installment: true })).toBeNull()
+    expect(manualOf({ cents: 500000 }, {})).toBeNull()
+    expect(manualOf({}, { account_id: 'bank' })).toBeNull()
+  })
+
+  it('never takes a transfer or card payment for an expense of the same amount', () => {
+    expect(manualOf({ kind: 'own' }, {})).toBeNull()
+    expect(manualOf({ kind: 'card' }, {})).toBeNull()
+  })
+
+  it('finds a salary recorded in the following month', () => {
+    const salary = { transaction_type: 'income', is_salary: true, amount_cents: -500000, date: '2027-01-01' } as const
+    expect(manualOf({ kind: 'salary', cents: 500000, date: '2026-12-18' }, salary)).not.toBeNull()
+    expect(manualOf({ kind: 'received', cents: 500000, date: '2026-12-18' }, salary)).toBeNull()
+  })
+
+  it('uses each entry once, for the closest amount', () => {
+    const plan = planFor([movement({ key: 'near', cents: -498000 }), movement({ key: 'exact' })], [expense({})])
+    expect(plan.movements.map((m) => [m.key, !!m.manual])).toEqual([['near', false], ['exact', true]])
+  })
+})
+
+describe('suggestions', () => {
+  const suggested = (m: Partial<Movement>, rules: CategoryRule[] = [], owner?: string, past: Expense[] = []) =>
+    planFor([movement(m)], past, rules, owner).movements[0].suggestion
+  const past = [expense({ description: 'cafe luna', category_id: 'c2', date: '2026-01-05' })]
+
+  it('reuses the category of a past entry contained in the name', () => {
+    expect(suggested({ name: 'Cafe Luna Centro' }, [], undefined, past)).toEqual({ type: 'expense', categoryId: 'c2' })
+    expect(suggested({ name: 'Cafe Lunar' }, [], undefined, past)).toEqual({ type: 'expense', categoryId: null })
+  })
+
+  it('puts a remembered choice first, unless it makes no sense for the amount', () => {
+    const rule: CategoryRule = { pattern: 'pago cafe luna', transaction_type: 'expense', category_id: 'c1' }
+    expect(suggested({}, [rule], undefined, past)).toEqual({ type: 'expense', categoryId: 'c1' })
+    expect(suggested({ cents: 500000, kind: 'received' }, [rule])).toEqual({ type: 'income', categoryId: null })
+  })
+
+  it("recognizes transfers to the user's own name", () => {
+    expect(suggested({ kind: 'sent', name: 'Juana Inés PÉREZ' }, [], 'Juana Perez').type).toBe('transfer')
+    expect(suggested({ kind: 'sent', name: 'Juana Gómez' }, [], 'Juana Perez').type).toBe('expense')
+    expect(suggested({ kind: 'sent', name: 'Juana Gómez' }, [], 'Juana').type).toBe('expense')
+  })
+
+  it('leaves out a payment refunded in full', () => {
+    const plan = planFor([movement({ key: '9:-100', cents: -100 }), movement({ key: '9:100', cents: 100, kind: 'refund' }), movement({})])
+    expect(plan.movements.map((m) => m.suggestion.type)).toEqual(['skip', 'skip', 'expense'])
+  })
+
+  it('finds the other side of a transfer in another account', () => {
+    const other = expense({ id: 'out', account_id: 'bank', transaction_type: 'transfer', amount_cents: 500000, date: '2026-12-11' })
+    const incoming = movement({ kind: 'own', cents: 500000 })
+    expect(planFor([incoming], [other]).movements[0].counterpart?.id).toBe('out')
+    expect(planFor([incoming], [{ ...other, account_id: 'mp' }]).movements[0].counterpart).toBeNull()
+  })
+})
+
+describe('daily interest', () => {
+  const day = (date: string, cents: number) => movement({ key: date, date, cents, kind: 'yield' })
+
+  it('adds only the days an earlier file did not have', () => {
+    const first = planFor([day('2026-12-01', 100), day('2026-12-02', 200)]).yields[0]
+    expect(first).toMatchObject({ key: 'yield:2026-12-01', cents: 300, date: '2026-12-02' })
+    const saved = expense({ account_id: 'mp', external_key: first.key, amount_cents: -300, statement_text: first.text })
+    const next = planFor([day('2026-12-02', 200), day('2026-12-03', 50)], [saved])
+    expect(next.yields).toEqual([{ key: 'yield:2026-12-03', cents: 50, count: 1, date: '2026-12-03', text: 'Rendimientos, días 03' }])
+    expect(next.alreadyImported).toBe(1)
+    expect(planFor([day('2026-12-01', 100)], [saved])).toMatchObject({ yields: [], alreadyImported: 1 })
+  })
+})
+
+describe('payload', () => {
+  it('stores money out as positive and money in as negative, with the rate of the day', () => {
+    const { rows } = payloadFor([movement({}), movement({ key: 'k2', cents: 300000, kind: 'salary', text: 'Haberes' })])
+    expect(rows.map((r) => [r.transaction_type, r.amount_cents, r.usd_amount_cents, r.is_salary])).toEqual([
+      ['expense', 500000, 500, false],
+      ['income', -300000, -300, true],
+    ])
+  })
+
+  it('ties a hand-entered match instead of adding it, unless the user says it is another', () => {
+    const matched = payloadFor([movement({})], [expense({})])
+    expect([matched.rows.length, matched.matches.length]).toEqual([0, 1])
+    const separate = payloadFor([movement({})], [expense({})], [], [], ['k1'])
+    expect([separate.rows.length, separate.matches.length]).toEqual([1, 0])
+  })
+
+  it('skips what the user leaves out, and remembers only real choices', () => {
+    const skip = payloadFor([movement({})], [], [['k1', { type: 'skip', categoryId: null }]], ['Pago Cafe Luna'])
+    expect([skip.rows, skip.rules]).toEqual([[], []])
+    const chosen = payloadFor([movement({})], [], [['k1', { type: 'expense', categoryId: 'c2' }]], ['Pago Cafe Luna'])
+    expect(chosen.rules).toEqual([{ pattern: 'pago cafe luna', transaction_type: 'expense', category_id: 'c2' }])
+    expect(payloadFor([movement({})], [], [], ['Pago Cafe Luna']).rules).toEqual([])
+  })
+})

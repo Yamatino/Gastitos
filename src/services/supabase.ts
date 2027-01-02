@@ -24,8 +24,8 @@ export type Expense = {
   status: 'paid' | 'pending'
   created_at: string
   updated_at: string
-  // Transaction type (expense, income, savings)
-  transaction_type: 'expense' | 'income' | 'savings'
+  // A transfer between the user's own accounts counts in no total
+  transaction_type: 'expense' | 'income' | 'savings' | 'transfer'
   is_salary: boolean
   // USD payment tracking
   original_currency?: 'ARS' | 'USD'
@@ -33,6 +33,35 @@ export type Expense = {
   // Set when the row is a confirmed month of a recurring transaction ('YYYY-MM')
   recurring_id?: string | null
   recurring_period?: string | null
+  // Set on rows that came from, or were matched with, a bank statement
+  account_id?: string | null
+  import_id?: string | null
+  statement_text?: string | null
+  external_key?: string | null
+  transfer_group_id?: string | null
+}
+
+export type Account = {
+  id: string
+  name: string
+  kind: 'bank' | 'wallet' | 'card' | 'cash'
+  provider: string | null
+}
+
+export type ImportRecord = {
+  id: string
+  account_id: string
+  file_name: string
+  period_start: string
+  period_end: string
+  imported_count: number
+  created_at: string
+}
+
+export type CategoryRule = {
+  pattern: string
+  transaction_type: Expense['transaction_type']
+  category_id: string | null
 }
 
 export type Category = {

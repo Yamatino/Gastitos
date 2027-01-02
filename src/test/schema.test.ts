@@ -24,6 +24,8 @@ describe('supabase/schema.sql', () => {
     await db.exec(`RESET ROLE; SELECT set_config('test.uid', '${uid}', false); SET ROLE ${role};`)
   }
 
+  const insertId = async (sql: string) => (await db.query<{ id: string }>(sql)).rows[0].id
+
   beforeAll(async () => {
     db = new PGlite()
     await db.exec(SUPABASE_STUB)
@@ -51,6 +53,118 @@ describe('supabase/schema.sql', () => {
     )
     expect(plan.rows.map((r) => r.date)).toEqual(['2026-11-10', '2026-12-10', '2027-01-10'])
     expect(plan.rows.reduce((sum, r) => sum + r.amount, 0)).toBe(100000)
+  })
+
+  it('skips movements already imported, and keeps them when the import record goes', async () => {
+    await as('authenticated', USER)
+    const account = await insertId(`INSERT INTO accounts (name, kind) VALUES ('Banco', 'bank') RETURNING id`)
+    const batch = await insertId(
+      `INSERT INTO imports (account_id, file_name, period_start, period_end, row_count, imported_count)
+       VALUES ('${account}', 'dic.csv', '2026-12-01', '2026-12-31', 1, 1) RETURNING id`
+    )
+    const importRow = `INSERT INTO expenses (user_id, description, amount_cents, date, account_id, import_id, external_key)
+      VALUES ('${USER}', 'Kiosco', 5000, '2026-12-03', '${account}', '${batch}', 'ref-1')`
+    await db.query(importRow)
+    await expect(db.query(importRow)).rejects.toThrow(/expenses_account_external_key/)
+    // The form the API uses to skip them
+    await db.query(`${importRow} ON CONFLICT (account_id, external_key) DO NOTHING`)
+    await expect(db.query(`DELETE FROM accounts WHERE id = '${account}'`)).rejects.toThrow(/foreign key/)
+    await db.query(`DELETE FROM imports WHERE id = '${batch}'`)
+    const { rows } = await db.query(`SELECT account_id, import_id FROM expenses WHERE external_key = 'ref-1'`)
+    expect(rows).toEqual([{ account_id: account, import_id: null }])
+  })
+
+  it("does not let a row point at another user's account or category", async () => {
+    await as('authenticated', USER)
+    const account = await insertId(`INSERT INTO accounts (name, kind) VALUES ('Billetera', 'wallet') RETURNING id`)
+    const category = await insertId(`INSERT INTO categories (user_id, name) VALUES ('${USER}', 'Bar') RETURNING id`)
+    await as('authenticated', OTHER)
+    expect((await db.query('SELECT * FROM accounts')).rows).toHaveLength(0)
+    await expect(
+      db.query(`INSERT INTO expenses (user_id, description, amount_cents, date, account_id) VALUES ('${OTHER}', 'x', 1, '2026-12-01', '${account}')`)
+    ).rejects.toThrow(/foreign key/)
+    await expect(
+      db.query(`INSERT INTO category_rules (pattern, category_id) VALUES ('bar', '${category}')`)
+    ).rejects.toThrow(/foreign key/)
+    await as('anon', '')
+    await expect(db.query('SELECT * FROM accounts')).rejects.toThrow(/permission denied/)
+  })
+
+  it('accepts transfers in both directions, and links only transfers', async () => {
+    await as('authenticated', USER)
+    const add = (type: string, cents: number, group: string) =>
+      db.query(`INSERT INTO expenses (user_id, description, amount_cents, date, transaction_type, transfer_group_id)
+        VALUES ('${USER}', 'Entre cuentas', ${cents}, '2026-12-05', '${type}', ${group})`)
+    await add('transfer', 5000, `'${OTHER}'`)
+    await add('transfer', -5000, `'${OTHER}'`)
+    await expect(add('expense', 5000, `'${OTHER}'`)).rejects.toThrow(/check_transfer_group/)
+    await expect(add('expense', -5000, 'NULL')).rejects.toThrow(/check_amount_cents_sign/)
+    await expect(add('income', 5000, 'NULL')).rejects.toThrow(/check_amount_cents_sign/)
+  })
+
+  it('remembers a category per merchant, and forgets it with the category', async () => {
+    await as('authenticated', USER)
+    const category = await insertId(`INSERT INTO categories (user_id, name) VALUES ('${USER}', 'Café') RETURNING id`)
+    const rule = `INSERT INTO category_rules (pattern, category_id) VALUES ('pago café', '${category}')`
+    await db.query(rule)
+    await expect(db.query(rule)).rejects.toThrow(/duplicate key/)
+    await expect(db.query(`INSERT INTO category_rules (pattern) VALUES ('sin categoría')`)).rejects.toThrow(/check constraint/)
+    await db.query(`DELETE FROM categories WHERE id = '${category}'`)
+    expect((await db.query('SELECT * FROM category_rules')).rows).toHaveLength(0)
+  })
+
+  it('saves an import whole, and undoing it brings everything back', async () => {
+    await as('authenticated', OTHER)
+    const category = await insertId(`INSERT INTO categories (user_id, name) VALUES ('${OTHER}', 'Comida') RETURNING id`)
+    const manual = await insertId(
+      `INSERT INTO expenses (user_id, description, amount_cents, date) VALUES ('${OTHER}', 'Cena', 1000, '2026-12-01') RETURNING id`
+    )
+    const bank = await insertId(`INSERT INTO accounts (name, kind) VALUES ('Banco', 'bank') RETURNING id`)
+    const sent = await insertId(
+      `INSERT INTO expenses (user_id, description, amount_cents, date, account_id, transaction_type)
+       VALUES ('${OTHER}', 'A billetera', 900, '2026-12-02', '${bank}', 'transfer') RETURNING id`
+    )
+    const snapshot = async () => (await db.query(`SELECT to_jsonb(e) - 'updated_at' AS row FROM expenses e ORDER BY id`)).rows
+    const before = await snapshot()
+
+    const row = (key: string, over: object) => ({
+      description: key, amount_cents: 500, exchange_rate: 1000, usd_amount_cents: 1, category_id: null, date: '2026-12-02',
+      transaction_type: 'expense', is_salary: false, statement_text: key, external_key: key, transfer_with: null, ...over,
+    })
+    const save = async (rows: object[], rowCount = 3) => {
+      const payload = {
+        account: { id: null, name: 'Billetera', kind: 'wallet', provider: 'mercadopago' }, file_name: 'dic.csv',
+        period_start: '2026-12-01', period_end: '2026-12-31', opening_balance_cents: 0, closing_balance_cents: 0, row_count: rowCount, rows,
+        matches: [{ expense_id: manual, statement_text: 'Pago Cena', external_key: 'k3' }],
+        rules: [{ pattern: 'k1', transaction_type: 'expense', category_id: category }],
+      }
+      return (await db.query<{ r: { import_id: string; inserted: number; matched: number } }>('SELECT save_import($1) AS r', [payload])).rows[0].r
+    }
+
+    // One bad row and nothing at all is saved, not even the account
+    await expect(save([row('k1', {}), row('k2', { amount_cents: -500 })])).rejects.toThrow(/check_amount_cents_sign/)
+    expect(await snapshot()).toEqual(before)
+    expect((await db.query('SELECT * FROM accounts')).rows).toHaveLength(1)
+
+    const saved = await save([
+      row('k1', { category_id: category }),
+      row('k2', { transaction_type: 'transfer', amount_cents: -900, transfer_with: sent }),
+    ])
+    expect(saved).toMatchObject({ inserted: 2, matched: 1 })
+    const groups = await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM expenses WHERE transfer_group_id IS NOT NULL GROUP BY transfer_group_id`
+    )
+    expect(groups.rows).toEqual([{ n: 2 }])
+
+    // Another user can't undo it
+    await as('authenticated', USER)
+    await db.query(`SELECT undo_import('${saved.import_id}')`)
+    await as('authenticated', OTHER)
+    expect((await db.query('SELECT * FROM imports')).rows).toHaveLength(1)
+    await db.query(`SELECT undo_import('${saved.import_id}')`)
+    expect(await snapshot()).toEqual(before)
+    await as('anon', '')
+    await expect(db.query(`SELECT undo_import('${saved.import_id}')`)).rejects.toThrow(/permission denied/)
   })
 
   it('lets the keep-alive job write its timestamp and nothing else', async () => {
