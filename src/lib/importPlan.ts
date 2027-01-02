@@ -224,7 +224,10 @@ type ManualMatch = { expense: Expense; isSure: boolean }
 /** Pairs movements with hand-entered rows, closest amount first and then closest date. */
 function findManualEntries(movements: Movement[], tips: Map<string, Movement>, expenses: Expense[], recurring: RecurringTransaction[], fit: FitBill): Map<string, ManualMatch> {
   const templates = new Map(recurring.map((r) => [r.id, r]))
-  const candidates = expenses.filter((e) => !e.account_id && !e.is_installment && e.transaction_type !== 'transfer')
+  // A card purchase never shows up in these files, only the payment of the whole bill
+  const candidates = expenses.filter(
+    (e) => !e.account_id && !e.is_installment && e.transaction_type !== 'transfer' && e.payment_method !== 'credit'
+  )
   // Transfers and card payments count in no total, so leaving out a hand-entered one
   // does no harm, while an expense of the same amount would be wrongly replaced
   const pairs = movements.filter((m) => m.kind !== 'own' && m.kind !== 'card').flatMap((m) =>

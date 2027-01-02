@@ -50,6 +50,14 @@ describe('entries made by hand', () => {
     expect(manualOf({}, { account_id: 'bank' })).toBeNull()
   })
 
+  it('never takes a credit card purchase for a movement of the same amount', () => {
+    const card = expense({ payment_method: 'credit' })
+    expect(planFor([movement({})], [card]).movements[0].manual).toBeNull()
+    expect(payloadFor([movement({})], [card])).toMatchObject({ rows: [{ external_key: 'k1' }], matches: [] })
+    // The debit one is still found when both have the same amount
+    expect(planFor([movement({})], [card, expense({ id: 'debit' })]).movements[0].manual?.id).toBe('debit')
+  })
+
   it('never takes a transfer or card payment for an expense of the same amount', () => {
     expect(manualOf({ kind: 'own' }, {})).toBeNull()
     expect(manualOf({ kind: 'card' }, {})).toBeNull()
