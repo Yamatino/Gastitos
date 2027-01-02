@@ -19,7 +19,7 @@ const MIN_QUERY_LENGTH = 2
 const CATEGORY_USAGE_DAYS = 90
 
 /** Normalized lookup key: installment suffix "(3/12)" removed, trimmed, lowercase. */
-export function descriptionKey(description: string): string {
+function descriptionKey(description: string): string {
   return description.replace(/\s*\(\d+\/\d+\)$/, '').trim().toLowerCase()
 }
 

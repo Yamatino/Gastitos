@@ -21,7 +21,6 @@
   --primary-foreground: 0 0% 100%;
   --brand: 237 89% 82%;               /* #a9adfa */
   --destructive: 4 76% 66%;
-  --destructive-foreground: 0 0% 100%;
   --border: 226 13% 20%;
   --input: 226 12% 30%;
   --ring: 237 89% 82%;
@@ -42,7 +41,6 @@
   --primary-foreground: 0 0% 100%;
   --brand: 238 60% 50%;
   --destructive: 2 68% 46%;
-  --destructive-foreground: 0 0% 100%;
   --border: 220 14% 88%;
   --input: 220 12% 70%;
   --ring: 238 60% 50%;
@@ -62,7 +60,6 @@
   --color-primary-foreground: hsl(var(--primary-foreground));
   --color-brand: hsl(var(--brand));
   --color-destructive: hsl(var(--destructive));
-  --color-destructive-foreground: hsl(var(--destructive-foreground));
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));

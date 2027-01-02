@@ -9,8 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest",
-    "test:ci": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:ci": "vitest run"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.15",

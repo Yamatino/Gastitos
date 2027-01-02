@@ -53,9 +53,6 @@ interface UserState {
   // placeholder for display until then and must not be saved on transactions
   exchangeRateAvailable: boolean
   setExchangeRate: (rate: number) => void
-  
-  // Reset
-  resetUser: () => void
 }
 
 export const useUserStore = create<UserState>()(
@@ -116,17 +113,6 @@ export const useUserStore = create<UserState>()(
       exchangeRate: 1000,
       exchangeRateAvailable: false,
       setExchangeRate: (rate) => set({ exchangeRate: rate, exchangeRateAvailable: true }),
-      
-      // Reset
-      resetUser: () => set({
-        user: null,
-        showUsd: false,
-        isLightMode: false,
-        hideTotalAmount: false,
-        ...DEFAULT_SYNCED_SETTINGS,
-        exchangeRate: 1000,
-        exchangeRateAvailable: false,
-      }),
     }),
     {
       name: 'gastitos-user-storage',

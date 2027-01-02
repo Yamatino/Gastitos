@@ -42,9 +42,6 @@ interface DataState {
   loadError: string | null
   
   // Actions
-  setExpenses: (expenses: Expense[]) => void
-  setCategories: (categories: Category[]) => void
-  setLoadedUserId: (userId: string | null) => void
   
   // Fetch operations
   fetchExpenses: (userId: string) => Promise<void>
@@ -121,9 +118,6 @@ export const useDataStore = create<DataState>()((set, get) => ({
   loadError: null,
   
   // Setters
-  setExpenses: (expenses) => set({ expenses }),
-  setCategories: (categories) => set({ categories }),
-  setLoadedUserId: (userId) => set({ loadedUserId: userId }),
   
   // Fetch operations (refreshes). On failure they keep what's already on screen:
   // wiping it would make a network hiccup look like the data was deleted.
