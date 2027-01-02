@@ -27,9 +27,6 @@ interface UserState {
   isLightMode: boolean
   toggleTheme: () => void
   
-  reducedMotion: boolean
-  toggleReducedMotion: () => void
-  
   hideTotalAmount: boolean
   toggleHideTotalAmount: () => void
   
@@ -86,9 +83,6 @@ export const useUserStore = create<UserState>()(
       isLightMode: false,
       toggleTheme: () => set((state) => ({ isLightMode: !state.isLightMode })),
       
-      reducedMotion: false,
-      toggleReducedMotion: () => set((state) => ({ reducedMotion: !state.reducedMotion })),
-      
       hideTotalAmount: false,
       toggleHideTotalAmount: () => set((state) => ({ hideTotalAmount: !state.hideTotalAmount })),
       
@@ -128,7 +122,6 @@ export const useUserStore = create<UserState>()(
         user: null,
         showUsd: false,
         isLightMode: false,
-        reducedMotion: false,
         hideTotalAmount: false,
         ...DEFAULT_SYNCED_SETTINGS,
         exchangeRate: 1000,
@@ -140,7 +133,6 @@ export const useUserStore = create<UserState>()(
       partialize: (state) => ({
         showUsd: state.showUsd,
         isLightMode: state.isLightMode,
-        reducedMotion: state.reducedMotion,
         hideTotalAmount: state.hideTotalAmount,
         monthlySavingsGoalUSD: state.monthlySavingsGoalUSD,
         budgets: state.budgets,

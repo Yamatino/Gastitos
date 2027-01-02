@@ -1,6 +1,7 @@
-import { startOfMonth } from 'date-fns'
 import type { Category, Expense } from '../services/supabase'
-import { isInMonth, parseExpenseDate } from './dateBuckets'
+
+/** Stands for "no category" where a category id is expected */
+export const NO_CATEGORY = 'none'
 
 export type CategorySpend = {
   categoryId: string
@@ -22,8 +23,8 @@ export function aggregateByCategory(
 ): CategorySpend[] {
   const totals = new Map<string, number>()
   expenses.filter(predicate).forEach((e) => {
-    if (!e.category_id) return
-    totals.set(e.category_id, (totals.get(e.category_id) || 0) + getValue(e))
+    const id = e.category_id ?? NO_CATEGORY
+    totals.set(id, (totals.get(id) || 0) + getValue(e))
   })
 
   return Array.from(totals.entries())
@@ -32,25 +33,10 @@ export function aggregateByCategory(
       return {
         categoryId,
         name: cat?.name || 'Sin categoría',
-        icon: cat?.icon || '📦',
-        color: cat?.color || '#8884d8',
+        icon: cat?.icon || '❔',
+        color: cat?.color || '#8b90a0',
         totalCents,
       }
     })
     .sort((a, b) => b.totalCents - a.totalCents)
-}
-
-/** Current-month, expense-only spend per category (categoryId -> cents). */
-export function getCurrentMonthExpenseByCategory(
-  expenses: Expense[],
-  categories: Category[],
-  referenceDate: Date = new Date()
-): Map<string, number> {
-  const monthStart = startOfMonth(referenceDate)
-  const breakdown = aggregateByCategory(
-    expenses,
-    categories,
-    (e) => e.transaction_type === 'expense' && isInMonth(parseExpenseDate(e.date), monthStart)
-  )
-  return new Map(breakdown.map((c) => [c.categoryId, c.totalCents]))
 }

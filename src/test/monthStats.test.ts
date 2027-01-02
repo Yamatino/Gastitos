@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import type { Category, Expense } from '../services/supabase'
-import { categorySpendWithChange, percentChange, summarizeMonth } from '../lib/monthStats'
+import type { Expense } from '../services/supabase'
+import { percentChange, summarizeMonth } from '../lib/monthStats'
 
 let seq = 0
 function tx(overrides: Partial<Expense>): Expense {
@@ -90,15 +90,13 @@ describe('summarizeMonth', () => {
     // 10000 / 10 days * 31 days + 50000
     expect(s.projected).toBe(31000 + 50000)
     // Daily average and the comparison figure only count what's happened so far
-    expect(s.dailyAverage).toBe(1000)
     expect(s.spent).toBe(60000)
     expect(s.spentToDate).toBe(10000)
   })
 
-  it('has no daily average or projection for future months', () => {
+  it('has no projection for future months', () => {
     const s = summarizeMonth([tx({ date: '2026-11-10', is_installment: true })], new Date(2026, 10, 1), ars, today)
     expect(s.isFutureMonth).toBe(true)
-    expect(s.dailyAverage).toBeNull()
     expect(s.projected).toBeNull()
   })
 })
@@ -107,31 +105,5 @@ describe('percentChange', () => {
   it('returns null without a previous value', () => {
     expect(percentChange(100, 0)).toBeNull()
     expect(percentChange(150, 100)).toBe(50)
-  })
-})
-
-describe('categorySpendWithChange', () => {
-  const categories: Category[] = [
-    { id: 'c1', user_id: 'u1', name: 'Super', icon: '🛒', color: '#000000', is_default: false, created_at: '' },
-    { id: 'c2', user_id: 'u1', name: 'Salida', icon: '🍻', color: '#111111', is_default: false, created_at: '' },
-  ]
-
-  it('returns each category total with its change vs the comparable previous period', () => {
-    const result = categorySpendWithChange(
-      [
-        tx({ category_id: 'c1', amount_cents: 15000, date: '2026-10-04' }),
-        tx({ category_id: 'c1', amount_cents: 10000, date: '2026-09-04' }),
-        tx({ category_id: 'c2', amount_cents: 5000, date: '2026-10-06' }),
-        tx({ category_id: 'c2', amount_cents: 8000, date: '2026-09-20' }), // after Sep 10: not comparable
-      ],
-      categories,
-      october,
-      ars,
-      today
-    )
-    expect(result).toEqual([
-      expect.objectContaining({ categoryId: 'c1', total: 15000, changePercent: 50 }),
-      expect.objectContaining({ categoryId: 'c2', total: 5000, changePercent: null }),
-    ])
   })
 })

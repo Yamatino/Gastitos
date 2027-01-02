@@ -10,6 +10,9 @@ vi.mock('../lib/api', () => ({
   createInstallments: vi.fn(),
   createCategory: vi.fn(),
   deleteCategory: vi.fn(),
+  moveCategoryContents: vi.fn(),
+  deleteExpenses: vi.fn(),
+  restoreExpenses: vi.fn(),
   getTransactionCountForCategory: vi.fn(),
   fetchRecurring: vi.fn().mockResolvedValue([]),
   AppError: class AppError extends Error {
@@ -38,6 +41,7 @@ vi.mock('../lib/api', () => ({
     AUTH_ERROR: 'AUTH_ERROR',
     DB_QUERY_ERROR: 'DB_QUERY_ERROR',
     TIMEOUT_ERROR: 'TIMEOUT_ERROR',
+    NETWORK_ERROR: 'NETWORK_ERROR',
   },
   getErrorMessage: vi.fn((code: string) => code),
   showErrorAlert: vi.fn(),
@@ -423,6 +427,40 @@ describe('Data Store', () => {
           status: 'paid',
         })
       ).rejects.toThrow()
+    })
+  })
+
+  describe('Deleting', () => {
+    const rows = [
+      { id: 'a', user_id: 'u', category_id: 'c1' },
+      { id: 'b', user_id: 'u', category_id: null },
+    ] as Expense[]
+    beforeEach(() => useDataStore.setState({ expenses: rows, recurring: [], importData: null }))
+
+    it('removes rows, and puts back exactly the same ones', async () => {
+      const api = await import('../lib/api')
+      vi.mocked(api.deleteExpenses).mockResolvedValue(undefined)
+      vi.mocked(api.restoreExpenses).mockImplementation(async (r) => r)
+      await useDataStore.getState().removeExpenses([rows[0]])
+      expect(useDataStore.getState().expenses).toEqual([rows[1]])
+      await useDataStore.getState().restoreExpenses([rows[0]])
+      expect(useDataStore.getState().expenses).toEqual(rows)
+    })
+
+    it('shows the rows again when they could not be deleted', async () => {
+      const api = await import('../lib/api')
+      vi.mocked(api.deleteExpenses).mockRejectedValue(new Error('no'))
+      await expect(useDataStore.getState().removeExpenses([rows[0]])).rejects.toThrow()
+      expect(useDataStore.getState().expenses).toEqual(rows)
+    })
+
+    it('moves what a category has before deleting it', async () => {
+      const api = await import('../lib/api')
+      vi.mocked(api.getTransactionCountForCategory).mockResolvedValue(0)
+      await useDataStore.getState().removeCategory('c1', 'c2')
+      expect(api.moveCategoryContents).toHaveBeenCalledWith('c1', 'c2')
+      expect(api.deleteCategory).toHaveBeenCalledWith('c1')
+      expect(useDataStore.getState().expenses.map((e) => e.category_id)).toEqual(['c2', null])
     })
   })
 

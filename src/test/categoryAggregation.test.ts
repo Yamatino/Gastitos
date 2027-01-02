@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { Category, Expense } from '../services/supabase'
-import { aggregateByCategory, getCurrentMonthExpenseByCategory } from '../lib/categoryAggregation'
+import { aggregateByCategory } from '../lib/categoryAggregation'
 
 const categories: Category[] = [
   { id: 'cat-food', user_id: 'u1', name: 'Comida', icon: '🍔', color: '#ff0000', is_default: true, created_at: '' },
@@ -56,24 +56,10 @@ describe('categoryAggregation', () => {
       expect(result[0].totalCents).toBe(1000)
     })
 
-    it('ignores rows with no category', () => {
+    it('groups rows with no category, so the totals add up', () => {
       const expenses = [makeExpense({ id: '1', category_id: null })]
       const result = aggregateByCategory(expenses, categories, () => true)
-      expect(result).toHaveLength(0)
-    })
-  })
-
-  describe('getCurrentMonthExpenseByCategory', () => {
-    const referenceDate = new Date(2026, 7, 15) // Aug 2026
-
-    it('only counts expense-type rows in the reference month', () => {
-      const expenses = [
-        makeExpense({ id: '1', category_id: 'cat-food', amount_cents: 1000, date: '2026-08-01', transaction_type: 'expense' }),
-        makeExpense({ id: '2', category_id: 'cat-food', amount_cents: 9000, date: '2026-08-02', transaction_type: 'savings' }),
-        makeExpense({ id: '3', category_id: 'cat-food', amount_cents: 5000, date: '2026-07-01', transaction_type: 'expense' }),
-      ]
-      const map = getCurrentMonthExpenseByCategory(expenses, categories, referenceDate)
-      expect(map.get('cat-food')).toBe(1000)
+      expect(result).toEqual([expect.objectContaining({ categoryId: 'none', name: 'Sin categoría', totalCents: 1000 })])
     })
   })
 })

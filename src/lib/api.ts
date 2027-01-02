@@ -154,6 +154,7 @@ export async function updateExpense(
     is_salary: boolean;
     original_currency: 'ARS' | 'USD' | null;
     original_amount_cents: number | null;
+    transfer_group_id: null;
   }>
 ): Promise<Expense> {
   const result = await queryWithTimeout(async () => {
@@ -178,6 +179,19 @@ export async function updateExpense(
   return result as Expense;
 }
 
+export async function deleteExpenses(ids: string[]): Promise<void> {
+  await queryWithTimeout(async () => {
+    return supabase.from('expenses').delete().in('id', ids).select('id');
+  }, DEFAULT_TIMEOUT, WRITE_ATTEMPTS);
+}
+
+// Puts deleted rows back exactly as they were, ids included
+export async function restoreExpenses(rows: Expense[]): Promise<Expense[]> {
+  return queryWithTimeout<Expense[]>(async () => {
+    return supabase.from('expenses').insert(rows).select();
+  }, DEFAULT_TIMEOUT, WRITE_ATTEMPTS);
+}
+
 // Create installments using stored procedure
 export async function createInstallments(
   userId: string,
@@ -196,7 +210,7 @@ export async function createInstallments(
     p_description: description,
     p_amount_cents: Math.round(amountCents),
     p_currency: currency,
-    p_exchange_rate: Math.round(exchangeRate),
+    p_exchange_rate: exchangeRate,
     p_usd_amount_cents: Math.round(usdAmountCents),
     p_category_id: categoryId,
     p_installment_count: Math.round(installmentCount),
@@ -235,6 +249,21 @@ export async function createCategory(categoryData: {
   }
   
   return result as Category;
+}
+
+export async function updateCategory(id: string, updates: Pick<Category, 'name' | 'icon' | 'color'>): Promise<Category> {
+  return queryWithTimeout<Category>(async () => {
+    return supabase.from('categories').update(updates).eq('id', id).select().single();
+  }, DEFAULT_TIMEOUT, WRITE_ATTEMPTS);
+}
+
+// Moves everything that uses a category to another one. Safe to repeat if it stops halfway.
+export async function moveCategoryContents(fromId: string, toId: string): Promise<void> {
+  for (const table of ['expenses', 'recurring_transactions', 'category_rules']) {
+    await queryWithTimeout(async () => {
+      return supabase.from(table).update({ category_id: toId }).eq('category_id', fromId).select('id');
+    }, DEFAULT_TIMEOUT, WRITE_ATTEMPTS);
+  }
 }
 
 // Delete category with check for transactions
@@ -369,6 +398,14 @@ export async function fetchImportData(userId: string) {
     ),
   ]);
   return { accounts, imports, rules };
+}
+
+export type ImportData = Awaited<ReturnType<typeof fetchImportData>>;
+
+export async function deleteCategoryRule(userId: string, pattern: string): Promise<void> {
+  await queryWithTimeout(async () => {
+    return supabase.from('category_rules').delete().eq('user_id', userId).eq('pattern', pattern).select('id');
+  }, DEFAULT_TIMEOUT, WRITE_ATTEMPTS);
 }
 
 const IMPORT_TIMEOUT = 30000;

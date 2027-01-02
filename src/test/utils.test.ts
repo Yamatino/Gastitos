@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatCurrency, formatDate, cn, toUsdCents } from '../lib/utils'
+import { cn, formatAmountInput, formatCurrency, parseAmountInput, toAmountInput, toUsdCents } from '../lib/utils'
 
 describe('Utility Functions', () => {
   describe('cn (className utilities)', () => {
@@ -72,37 +72,21 @@ describe('Utility Functions', () => {
     })
   })
 
-  describe('formatDate', () => {
-    it('formats Date object correctly', () => {
-      // Use noon UTC to avoid timezone issues at midnight
-      const date = new Date('2024-01-15T12:00:00Z')
-      const formatted = formatDate(date)
-      // Should be "15 ene 2024" in Spanish locale
-      expect(formatted).toMatch(/15.*ene.*2024/)
+  describe('amount inputs', () => {
+    it('formats while typing, with centavos', () => {
+      expect(['', '0', '05', '1234567', '1234,5', '12450,509', ',5'].map(formatAmountInput)).toEqual(['', '0', '5', '1.234.567', '1.234,5', '12.450,50', '0,5'])
     })
 
-    it('formats date string correctly', () => {
-      // Use noon UTC to avoid timezone issues
-      const formatted = formatDate('2024-01-15T12:00:00Z')
-      expect(formatted).toMatch(/15.*ene.*2024/)
+    it('takes a dot typed at the end as the decimal comma', () => {
+      expect(formatAmountInput('1.234.')).toBe('1.234,')
     })
 
-    it('formats ISO date string correctly', () => {
-      const formatted = formatDate('2024-01-15T10:30:00.000Z')
-      // Should be around Jan 15, depending on timezone
-      expect(formatted).toMatch(/\d{1,2}.*(ene|ene\.).*2024/)
+    it('reads cents back exactly', () => {
+      expect(['', '8.500', '12.450,5', '0,07', '1,'].map(parseAmountInput)).toEqual([0, 850000, 1245050, 7, 100])
     })
 
-    it('handles end of month dates', () => {
-      // Use noon UTC to avoid timezone issues
-      const formatted = formatDate('2024-12-31T12:00:00Z')
-      expect(formatted).toMatch(/31.*dic.*2024/)
-    })
-
-    it('handles leap year dates', () => {
-      // Use noon UTC to avoid timezone issues
-      const formatted = formatDate('2024-02-29T12:00:00Z')
-      expect(formatted).toMatch(/29.*feb.*2024/)
+    it('keeps the centavos of a saved amount', () => {
+      expect([12345678, 850000, -7, 1245050].map(toAmountInput)).toEqual(['123.456,78', '8.500', '0,07', '12.450,50'])
     })
   })
 

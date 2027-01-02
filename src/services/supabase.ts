@@ -36,6 +36,8 @@ export type Expense = {
   // Set on rows that came from, or were matched with, a bank statement
   account_id?: string | null
   import_id?: string | null
+  /** Entered by hand and later found in a statement */
+  matched?: boolean
   statement_text?: string | null
   external_key?: string | null
   transfer_group_id?: string | null

@@ -1,42 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { addDays, format } from 'date-fns'
 import { es } from 'date-fns/locale'
-import { Check, FileDown, FileUp, Lock, TriangleAlert, X } from 'lucide-react'
+import { Check, FileUp, Lock, TriangleAlert } from 'lucide-react'
 import { useDataStore } from '../stores/dataStore'
 import { useUIStore } from '../stores/uiStore'
 import { useUserStore } from '../stores/userStore'
-import { fetchImportData, fetchRatesSince, saveImport, showErrorAlert, undoImport } from '../lib/api'
+import { fetchRatesSince, saveImport, showErrorAlert, undoImport, type ImportData } from '../lib/api'
 import { parseExpenseDate, toDateKey } from '../lib/dateBuckets'
 import { orderCategoriesByUsage } from '../lib/entrySuggestions'
+import { importedUntil, longDay } from '../lib/importStatus'
 import { allowedTypes, buildImportPayload, buildImportPlan, type Decision, type ImportPlan, type PlannedMovement } from '../lib/importPlan'
 import { parseStatement, PROVIDERS, StatementError, type Statement } from '../lib/statements'
 import { formatCurrency } from '../lib/utils'
 import type { Account, Category, ImportRecord } from '../services/supabase'
 import { Button } from './ui/button'
+import { Sheet } from './ui/sheet'
 
-type ImportData = Awaited<ReturnType<typeof fetchImportData>>
 type Review = { fileName: string; statement: Statement; account: Account | null; plan: ImportPlan; missingFrom: string | null }
 type Result = { importId: string; accountName: string; periodEnd: string; added: number; matched: number; transfers: number }
 
 const shortDate = (date: string) => format(parseExpenseDate(date), 'd MMM', { locale: es })
-const longDate = (date: string) => format(parseExpenseDate(date), "d 'de' MMMM", { locale: es })
 const money = (cents: number) => formatCurrency(Math.abs(cents), 'ARS', true)
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
 
-interface ImportModalProps {
-  isOpen: boolean
-  onClose: () => void
-}
-
-/** Import a bank or Mercado Pago statement: choose the file, review it, save it. */
-export function ImportModal({ isOpen, onClose }: ImportModalProps) {
-  // Mounted only while open, so every import starts from a clean state
-  return isOpen ? <ImportDialog onClose={onClose} /> : null
-}
-
-function ImportDialog({ onClose }: { onClose: () => void }) {
+/** Import a bank or Mercado Pago statement: choose the file, review it, save it. Mount it only while open. */
+export function ImportSheet({ onClose }: { onClose: () => void }) {
   const user = useUserStore((s) => s.user)
-  const { expenses, categories, fetchExpenses } = useDataStore()
+  const { expenses, categories, fetchExpenses, loadImportData } = useDataStore()
+  // Loaded again on every opening: another device may have imported since
   const [data, setData] = useState<ImportData | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -49,12 +40,12 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     if (!userId) return
     setLoadFailed(false)
     try {
-      setData(await fetchImportData(userId))
+      setData(await loadImportData(userId))
     } catch (error) {
       console.error('Error loading import data:', error)
       setLoadFailed(true)
     }
-  }, [userId])
+  }, [userId, loadImportData])
 
   useEffect(() => {
     void loadData()
@@ -66,9 +57,7 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     try {
       const statement = parseStatement(await file.text())
       const account = data.accounts.find((a) => a.provider === statement.provider) ?? null
-      const last = data.imports
-        .filter((i) => i.account_id === account?.id)
-        .reduce<string | null>((end, i) => (!end || i.period_end > end ? i.period_end : end), null)
+      const last = importedUntil(data, account?.id)
       const nextDay = last && toDateKey(addDays(parseExpenseDate(last), 1))
       setReview({
         fileName: file.name,
@@ -153,36 +142,14 @@ function ImportDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  if (review) return <ReviewStep review={review} busy={busy} onBack={() => setReview(null)} onSave={save} />
+  if (result) {
+    return <DoneStep result={result} busy={busy} onClose={onClose} onAnother={() => setResult(null)} onUndo={() => undo(result.importId)} />
+  }
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="import-title"
-        className="relative bg-card w-full max-w-lg max-h-[94vh] flex flex-col rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden border border-border"
-      >
-        <div className="flex items-center justify-between p-4 border-b border-border shrink-0">
-          <div className="flex items-center gap-2">
-            <FileDown className="w-5 h-5 text-primary" />
-            <h2 id="import-title" className="text-xl font-bold text-foreground">
-              {review ? 'Revisar movimientos' : result ? 'Importación lista' : 'Importar movimientos'}
-            </h2>
-          </div>
-          <button onClick={onClose} disabled={busy} className="p-2 hover:bg-muted rounded-full transition-colors" aria-label="Cerrar">
-            <X className="w-5 h-5 text-muted-foreground" />
-          </button>
-        </div>
-
-        {review ? (
-          <ReviewStep review={review} busy={busy} onBack={() => setReview(null)} onSave={save} />
-        ) : result ? (
-          <DoneStep result={result} busy={busy} onClose={onClose} onAnother={() => setResult(null)} onUndo={() => undo(result.importId)} />
-        ) : (
-          <StartStep data={data} loadFailed={loadFailed} fileError={fileError} busy={busy} onRetry={loadData} onFile={openFile} onUndo={undo} />
-        )}
-      </div>
-    </div>
+    <Sheet title="Importar movimientos" onClose={onClose} busy={busy}>
+      <StartStep data={data} loadFailed={loadFailed} fileError={fileError} busy={busy} onRetry={loadData} onFile={openFile} onUndo={undo} />
+    </Sheet>
   )
 }
 
@@ -199,7 +166,7 @@ function StartStep({ data, loadFailed, fileError, busy, onRetry, onFile, onUndo 
 
   if (loadFailed) {
     return (
-      <div className="p-6 text-center space-y-4">
+      <div className="py-6 text-center space-y-4">
         <p className="text-foreground">No pudimos cargar tus importaciones.</p>
         <Button onClick={onRetry}>Reintentar</Button>
       </div>
@@ -207,7 +174,7 @@ function StartStep({ data, loadFailed, fileError, busy, onRetry, onFile, onUndo 
   }
 
   return (
-    <div className="p-4 overflow-y-auto space-y-5">
+    <div className="space-y-5">
       <input
         ref={input}
         type="file"
@@ -225,10 +192,10 @@ function StartStep({ data, loadFailed, fileError, busy, onRetry, onFile, onUndo 
       <button
         onClick={() => input.current?.click()}
         disabled={!data || busy}
-        className="w-full py-8 flex flex-col items-center gap-2 border-2 border-dashed border-primary/40 rounded-2xl text-primary hover:bg-primary/10 transition-colors disabled:opacity-50"
+        className="w-full min-h-44 flex flex-col items-center justify-center gap-2 border-2 border-dashed border-input rounded-[20px] text-brand hover:bg-card transition-colors disabled:opacity-50"
       >
         <FileUp className="w-8 h-8" />
-        <span className="font-semibold text-foreground">Elegir archivo</span>
+        <span className="text-[17px] font-semibold text-foreground">Elegir archivo</span>
         <span className="text-sm text-muted-foreground">CSV de Banco Nación o Mercado Pago</span>
       </button>
 
@@ -261,18 +228,18 @@ function PastImports({ data, busy, onUndo }: { data: ImportData; busy: boolean; 
 
   return (
     <section>
-      <h3 className="font-semibold text-foreground mb-1">Importaciones anteriores</h3>
+      <h3 className="text-[17px] font-semibold mb-1">Importaciones anteriores</h3>
       <ul className="divide-y divide-border">
         {data.imports.map((i) => (
           <li key={i.id} className="flex items-center gap-3 py-3">
             <div className="flex-1 min-w-0">
               <p className="font-medium text-foreground">{describe(i)}</p>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-[13px] text-muted-foreground">
                 {shortDate(i.period_start)} al {shortDate(i.period_end)} · {plural(i.imported_count, 'movimiento', 'movimientos')}
               </p>
             </div>
             {latest.has(i.id) && (
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => onUndo(i.id)}>
+              <Button variant="secondary" disabled={busy} onClick={() => onUndo(i.id)}>
                 Deshacer
               </Button>
             )}
@@ -309,16 +276,19 @@ function ReviewStep({ review, busy, onBack, onSave }: {
   const { expenses, categories } = useDataStore()
   const orderedCategories = useMemo(() => orderCategoriesByUsage(categories, expenses), [categories, expenses])
   const [decisions, setDecisions] = useState(() => new Map(plan.movements.map((m) => [m.key, m.suggestion])))
-  const [notManual, setNotManual] = useState<Set<string>>(new Set())
+  // When the amounts are only similar it's taken as another one: that can't lose an expense
+  const [notManual, setNotManual] = useState(() => new Set(plan.movements.filter((m) => m.manual && !m.manualIsSure).map((m) => m.key)))
   const [chosenTexts, setChosenTexts] = useState<Set<string>>(new Set())
   const [remember, setRemember] = useState(true)
 
   // Sections follow the suggestion, not the choice, so rows don't jump while choosing
   const sections = useMemo(() => {
-    const rest = plan.movements.filter((m) => !m.manual)
+    // A tip is shown with its order
+    const rest = plan.movements.filter((m) => !m.manual && !m.tipOf)
     const where = (test: (m: PlannedMovement) => boolean) => groupByText(rest.filter(test))
     return {
-      manual: plan.movements.filter((m) => m.manual),
+      manual: plan.movements.filter((m) => m.manual && m.manualIsSure),
+      similar: plan.movements.filter((m) => m.manual && !m.manualIsSure),
       undecided: where((m) => m.suggestion.type === 'expense' && !m.suggestion.categoryId),
       expenses: where((m) => m.suggestion.type === 'savings' || (m.suggestion.type === 'expense' && !!m.suggestion.categoryId)),
       income: where((m) => m.suggestion.type === 'income'),
@@ -339,8 +309,16 @@ function ReviewStep({ review, busy, onBack, onSave }: {
 
   const choiceOf = (m: PlannedMovement) => decisions.get(m.key) ?? m.suggestion
   const isMatched = (m: PlannedMovement) => !!m.manual && !notManual.has(m.key)
-  const pending = sections.undecided.filter((g) => g.movements.some((m) => choiceOf(m).type === 'expense' && !choiceOf(m).categoryId)).length
-  const total = plan.movements.filter((m) => isMatched(m) || choiceOf(m).type !== 'skip').length + plan.yields.length
+  const tips = new Map(plan.movements.flatMap((m) => (m.tipOf ? [[m.tipOf, m] as const] : [])))
+  const lacksCategory = (m: PlannedMovement) => choiceOf(m).type === 'expense' && !choiceOf(m).categoryId
+  const pending = sections.undecided.filter((g) => g.movements.some(lacksCategory)).length
+  const isAnyUnset = pending > 0 || [...sections.manual, ...sections.similar].some((m) => !isMatched(m) && lacksCategory(m))
+  const total =
+    plan.movements.filter((m) => {
+      if (!m.tipOf) return isMatched(m) || choiceOf(m).type !== 'skip'
+      const order = plan.movements.find((o) => o.key === m.tipOf)!
+      return !isMatched(order) && choiceOf(order).type !== 'skip'
+    }).length + plan.yields.length
 
   const groupList = (groups: Group[]) => (
     <ul className="divide-y divide-border">
@@ -350,9 +328,61 @@ function ReviewStep({ review, busy, onBack, onSave }: {
     </ul>
   )
 
+  const manualList = (movements: PlannedMovement[]) => (
+    <ul className="divide-y divide-border">
+      {movements.map((m) => {
+        const tip = tips.get(m.key)
+        return (
+          <li key={m.key} className="py-3 space-y-2">
+            <RowHeading name={m.name} amount={m.cents + (tip?.cents ?? 0)} detail={`${shortDate(m.date)}${tip ? `, con ${money(tip.cents)} de propina` : ''}`} />
+            <p className="text-[13px] text-muted-foreground">
+              Cargaste “{m.manual!.description}” el {shortDate(m.manual!.date)} por {money(m.manual!.amount_cents)}
+            </p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label={`${m.name}, ${shortDate(m.date)}`}>
+              {[false, true].map((other) => (
+                <button
+                  key={String(other)}
+                  type="button"
+                  aria-pressed={notManual.has(m.key) === other}
+                  className={`min-h-11 rounded-xl border-[1.5px] bg-muted text-sm font-semibold ${notManual.has(m.key) === other ? 'border-brand text-brand' : 'border-transparent'}`}
+                  onClick={() =>
+                    setNotManual((current) => {
+                      const next = new Set(current)
+                      if (other) next.add(m.key)
+                      else next.delete(m.key)
+                      return next
+                    })
+                  }
+                >
+                  {other ? 'Es otro' : 'Es el mismo'}
+                </button>
+              ))}
+            </div>
+            {notManual.has(m.key) && (
+              <DecisionSelect label={`Qué es ${m.name}`} cents={m.cents} value={choiceOf(m)} categories={orderedCategories} onChange={(d) => decide([m], d, false)} />
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+
   return (
-    <>
-      <div className="p-4 overflow-y-auto space-y-4 flex-1">
+    <Sheet
+      title="Revisar movimientos"
+      onClose={onBack}
+      busy={busy}
+      keepOpen
+      footer={
+        <>
+          {isAnyUnset && <p className="mb-2 text-[13px] text-muted-foreground text-center">Lo que no elijas queda “Sin categoría”.</p>}
+          <Button size="lg" className="w-full" disabled={busy || total === 0} onClick={() => onSave(decisions, notManual, remember ? chosenTexts : new Set())}>
+            {busy ? 'Importando...' : total === 0 ? 'No hay movimientos nuevos' : `Importar ${plural(total, 'movimiento', 'movimientos')}`}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
           <span className="font-semibold text-foreground">{account?.name ?? PROVIDERS[statement.provider].name}</span>, {shortDate(statement.periodStart)} al{' '}
           {shortDate(statement.periodEnd)}. {plural(statement.movements.length, 'movimiento', 'movimientos')} en el archivo
@@ -379,42 +409,14 @@ function ReviewStep({ review, busy, onBack, onSave }: {
           </Section>
         )}
 
+        {sections.similar.length > 0 && (
+          <Section title="¿Es el mismo gasto?" hint="Cargaste algo por un monto parecido. Si es el mismo, queda como lo escribiste vos, con tu monto.">
+            {manualList(sections.similar)}
+          </Section>
+        )}
         {sections.manual.length > 0 && (
           <Section title="Parece que ya los cargaste" hint="Los que sean el mismo quedan como los escribiste vos, sin duplicarse.">
-            <ul className="divide-y divide-border">
-              {sections.manual.map((m) => (
-                <li key={m.key} className="py-3 space-y-2">
-                  <RowHeading name={m.name} amount={m.cents} detail={shortDate(m.date)} />
-                  <p className="text-xs text-muted-foreground">
-                    Cargaste “{m.manual!.description}” el {shortDate(m.manual!.date)} por {money(m.manual!.amount_cents)}
-                  </p>
-                  <div className="grid grid-cols-2 gap-2" role="group" aria-label={`${m.name}, ${shortDate(m.date)}`}>
-                    {[false, true].map((other) => (
-                      <Button
-                        key={String(other)}
-                        variant="outline"
-                        size="sm"
-                        aria-pressed={notManual.has(m.key) === other}
-                        className={notManual.has(m.key) === other ? 'border-primary text-primary dark:border-primary' : 'text-muted-foreground'}
-                        onClick={() =>
-                          setNotManual((current) => {
-                            const next = new Set(current)
-                            if (other) next.add(m.key)
-                            else next.delete(m.key)
-                            return next
-                          })
-                        }
-                      >
-                        {other ? 'Es otro' : 'Es el mismo'}
-                      </Button>
-                    ))}
-                  </div>
-                  {notManual.has(m.key) && (
-                    <DecisionSelect label={`Qué es ${m.name}`} cents={m.cents} value={choiceOf(m)} categories={orderedCategories} onChange={(d) => decide([m], d, false)} />
-                  )}
-                </li>
-              ))}
-            </ul>
+            {manualList(sections.manual)}
           </Section>
         )}
 
@@ -444,19 +446,7 @@ function ReviewStep({ review, busy, onBack, onSave }: {
           </p>
         )}
       </div>
-
-      <div className="p-4 border-t border-border shrink-0 space-y-2">
-        {pending > 0 && <p className="text-xs text-muted-foreground text-center">Lo que no elijas queda “Sin categoría”.</p>}
-        <div className="flex gap-2">
-          <Button variant="outline" size="lg" onClick={onBack} disabled={busy}>
-            Volver
-          </Button>
-          <Button size="lg" className="flex-1" disabled={busy || total === 0} onClick={() => onSave(decisions, notManual, remember ? chosenTexts : new Set())}>
-            {busy ? 'Importando...' : total === 0 ? 'No hay movimientos nuevos' : `Importar ${plural(total, 'movimiento', 'movimientos')}`}
-          </Button>
-        </div>
-      </div>
-    </>
+    </Sheet>
   )
 }
 
@@ -477,12 +467,12 @@ function Section({ title, hint, count, collapsed = false, children }: {
   children: React.ReactNode
 }) {
   return (
-    <details open={!collapsed} className="rounded-2xl bg-secondary px-4 py-3">
-      <summary className="font-semibold text-foreground cursor-pointer">
+    <details open={!collapsed} className="rounded-[20px] bg-card px-4 py-3">
+      <summary className="py-1 text-[17px] font-semibold">
         {title}
         {count && <span className="text-muted-foreground font-normal"> · {count.reduce((sum, g) => sum + g.movements.length, 0)}</span>}
       </summary>
-      {hint && <p className="text-xs text-muted-foreground mt-1">{hint}</p>}
+      {hint && <p className="text-[13px] text-muted-foreground mt-1">{hint}</p>}
       {children}
     </details>
   )
@@ -493,9 +483,9 @@ function RowHeading({ name, amount, detail }: { name: string; amount: number; de
     <div className="flex justify-between gap-3">
       <div className="min-w-0">
         <p className="font-medium text-foreground break-words">{name}</p>
-        <p className="text-xs text-muted-foreground">{detail}</p>
+        <p className="text-[13px] text-muted-foreground">{detail}</p>
       </div>
-      <p className={`font-semibold font-amount whitespace-nowrap ${amount > 0 ? 'text-success' : 'text-foreground'}`}>
+      <p className={`font-semibold whitespace-nowrap ${amount > 0 ? 'text-success' : 'text-foreground'}`}>
         {amount > 0 ? '+' : ''}
         {money(amount)}
       </p>
@@ -526,7 +516,7 @@ function GroupRow({ group, categories, choiceOf, onDecide }: {
       />
       <DecisionSelect label={`Qué es ${name}`} cents={cents} value={isMixed ? null : first} categories={categories} onChange={(d) => onDecide(movements, d, true)} />
       {movements.length > 1 && (
-        <button type="button" aria-expanded={showEach} onClick={() => setShowEach(!showEach)} className="text-xs text-primary hover:underline">
+        <button type="button" aria-expanded={showEach} onClick={() => setShowEach(!showEach)} className="min-h-11 text-[13px] font-semibold text-brand">
           {showEach ? 'Ocultar' : 'Elegir uno por uno'}
         </button>
       )}
@@ -536,7 +526,7 @@ function GroupRow({ group, categories, choiceOf, onDecide }: {
             <li key={m.key} className="space-y-1">
               <p className="flex justify-between gap-3 text-sm text-foreground">
                 <span>{shortDate(m.date)}</span>
-                <span className="font-amount">{money(m.cents)}</span>
+                <span>{money(m.cents)}</span>
               </p>
               <DecisionSelect label={`Qué es ${name}, ${shortDate(m.date)}, ${money(m.cents)}`} cents={m.cents} value={choiceOf(m)} categories={categories} onChange={(d) => onDecide([m], d, false)} />
             </li>
@@ -568,9 +558,7 @@ function DecisionSelect({ label, cents, value, categories, onChange }: {
         const [type, categoryId] = e.target.value.split(':')
         onChange({ type: type as Decision['type'], categoryId: categoryId || null })
       }}
-      className={`w-full px-3 py-2 bg-background border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary ${
-        isUnset ? 'border-primary/60 text-muted-foreground' : 'border-input text-foreground'
-      }`}
+      className={`w-full min-h-11 px-3 bg-background border rounded-xl text-base ${isUnset ? 'border-warning text-muted-foreground' : 'border-input'}`}
     >
       {!value && (
         <option value="mixed" disabled>
@@ -607,51 +595,56 @@ function DoneStep({ result, busy, onClose, onAnother, onUndo }: {
   onAnother: () => void
   onUndo: () => void
 }) {
-  const { setActiveTab, setSelectedMonth, setSelectedYear } = useUIStore()
-  const showMonth = () => {
-    const end = parseExpenseDate(result.periodEnd)
-    setSelectedMonth(end.getMonth())
-    setSelectedYear(end.getFullYear())
-    setActiveTab('gastos')
+  const { setScreen, showMonth } = useUIStore()
+  const openMonth = () => {
+    showMonth(parseExpenseDate(result.periodEnd))
+    setScreen('inicio')
     onClose()
   }
 
   return (
-    <div className="p-6 overflow-y-auto space-y-5">
-      <div className="flex items-center gap-4">
-        <span className="w-12 h-12 shrink-0 rounded-2xl bg-success/20 flex items-center justify-center">
-          <Check className="w-7 h-7 text-success" />
+    <Sheet
+      title="Importación lista"
+      plain
+      onClose={onClose}
+      busy={busy}
+      footer={
+        <div className="grid gap-2">
+          <Button size="lg" onClick={openMonth} disabled={busy}>
+            Ver mi mes
+          </Button>
+          <Button size="lg" variant="secondary" onClick={onAnother} disabled={busy}>
+            Importar otra cuenta
+          </Button>
+          <Button variant="ghost" onClick={onUndo} disabled={busy}>
+            Deshacer importación
+          </Button>
+        </div>
+      }
+    >
+      <div className="space-y-6 py-4">
+        <span className="w-[76px] h-[76px] rounded-3xl bg-success text-success-foreground flex items-center justify-center">
+          <Check className="w-10 h-10" />
         </span>
-        <p className="text-lg font-bold text-foreground">
-          {result.accountName} está al día hasta el {longDate(result.periodEnd)}
+        <p className="text-[32px] leading-[1.1] font-bold tracking-[-0.02em]">
+          {result.accountName} está al día hasta el {longDay(result.periodEnd)}
         </p>
+        <dl className="divide-y divide-border">
+          {(
+            [
+              ['Gastos e ingresos nuevos', result.added],
+              ['Transferencias propias', result.transfers],
+              ['Unidos con lo que ya tenías', result.matched],
+            ] as const
+          ).map(([label, count]) => (
+            <div key={label} className="flex justify-between items-baseline py-3">
+              <dt>{label}</dt>
+              <dd className="text-[22px] font-bold">{count}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="text-muted-foreground">Si volvés a importar el mismo archivo, no se duplica nada.</p>
       </div>
-      <dl className="divide-y divide-border">
-        {(
-          [
-            ['Gastos e ingresos nuevos', result.added],
-            ['Transferencias propias', result.transfers],
-            ['Unidos con lo que ya tenías', result.matched],
-          ] as const
-        ).map(([label, count]) => (
-          <div key={label} className="flex justify-between items-baseline py-3">
-            <dt className="text-foreground">{label}</dt>
-            <dd className="text-xl font-bold text-foreground">{count}</dd>
-          </div>
-        ))}
-      </dl>
-      <p className="text-sm text-muted-foreground">Si volvés a importar el mismo archivo, no se duplica nada.</p>
-      <div className="grid gap-2">
-        <Button size="lg" onClick={showMonth} disabled={busy}>
-          Ver mis gastos
-        </Button>
-        <Button size="lg" variant="outline" onClick={onAnother} disabled={busy}>
-          Importar otra cuenta
-        </Button>
-        <Button variant="ghost" onClick={onUndo} disabled={busy} className="text-muted-foreground">
-          Deshacer importación
-        </Button>
-      </div>
-    </div>
+    </Sheet>
   )
 }

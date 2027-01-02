@@ -1,7 +1,6 @@
 import * as ToastPrimitive from '@radix-ui/react-toast'
 import { CheckCircle2, XCircle, X } from 'lucide-react'
 import { useToastStore } from '../../stores/toastStore'
-import { cn } from '../../lib/utils'
 
 export function Toaster() {
   const { toasts, removeToast } = useToastStore()
@@ -15,12 +14,7 @@ export function Toaster() {
           onOpenChange={(open) => {
             if (!open) removeToast(toast.id)
           }}
-          className={cn(
-            'flex items-center gap-3 rounded-xl border p-4 shadow-lg bg-card text-card-foreground border-border',
-            'data-[state=open]:animate-in data-[state=open]:slide-in-from-top-full sm:data-[state=open]:slide-in-from-bottom-full',
-            'data-[state=closed]:animate-out data-[state=closed]:fade-out-80',
-            'data-[swipe=end]:animate-out'
-          )}
+          className="flex items-center gap-3 rounded-xl border p-4 shadow-lg bg-muted border-border"
         >
           {toast.variant === 'error' ? (
             <XCircle className="w-5 h-5 text-destructive shrink-0" />
@@ -34,7 +28,7 @@ export function Toaster() {
             <ToastPrimitive.Action
               altText={toast.action.label}
               onClick={toast.action.onClick}
-              className="shrink-0 text-sm font-semibold text-primary hover:underline"
+              className="shrink-0 text-sm font-semibold text-brand hover:underline"
             >
               {toast.action.label}
             </ToastPrimitive.Action>
@@ -44,7 +38,7 @@ export function Toaster() {
           </ToastPrimitive.Close>
         </ToastPrimitive.Root>
       ))}
-      <ToastPrimitive.Viewport className="fixed bottom-4 right-4 left-4 sm:left-auto z-[100] flex flex-col gap-2 sm:w-96 max-w-full outline-none" />
+      <ToastPrimitive.Viewport className="fixed top-[max(1rem,env(safe-area-inset-top))] right-4 left-4 sm:left-auto z-[100] flex flex-col gap-2 sm:w-96 max-w-full outline-none" />
     </ToastPrimitive.Provider>
   )
 }
