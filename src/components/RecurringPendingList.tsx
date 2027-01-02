@@ -44,6 +44,7 @@ function PendingRow({ pending }: { pending: PendingRecurring }) {
   const [amount, setAmount] = useState(() => toAmountInput(recurring.amount_cents))
   const [busy, setBusy] = useState(false)
 
+  const isUsd = recurring.currency === 'USD'
   const dueLabel = format(parseExpenseDate(dueDate), "d 'de' MMMM", { locale: es })
 
   const handleConfirm = async () => {
@@ -95,10 +96,11 @@ function PendingRow({ pending }: { pending: PendingRecurring }) {
           </p>
         </div>
       </div>
-      <div className="flex items-center gap-2 mt-2 pl-8">
-        <div className="relative flex-1 min-w-0">
+      <div className="flex flex-wrap items-center gap-2 mt-2 min-[420px]:pl-8">
+        {/* Never narrower than its number: on a small phone the buttons go below instead */}
+        <div className="relative flex-1 text-base" style={{ minWidth: `calc(${amount.length}ch + ${isUsd ? 3.5 : 2.5}rem)` }}>
           <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">
-            {recurring.currency === 'USD' ? 'US$' : '$'}
+            {isUsd ? 'US$' : '$'}
           </span>
           <input
             type="text"
@@ -106,15 +108,17 @@ function PendingRow({ pending }: { pending: PendingRecurring }) {
             aria-label={`Monto de ${recurring.description}`}
             value={amount}
             onChange={(e) => setAmount(formatAmountInput(e.target.value))}
-            className={`w-full min-h-11 ${recurring.currency === 'USD' ? 'pl-11' : 'pl-7'} pr-2 bg-background border border-input rounded-xl text-base`}
+            className={`w-full min-h-11 ${isUsd ? 'pl-11' : 'pl-7'} pr-2 bg-background border border-input rounded-xl text-base`}
           />
         </div>
-        <Button variant="ghost" onClick={handleSkip} disabled={busy} className="px-2">
-          Omitir
-        </Button>
-        <Button variant="secondary" onClick={handleConfirm} disabled={busy || parseAmountInput(amount) <= 0}>
-          Confirmar
-        </Button>
+        <div className="flex gap-2 ml-auto">
+          <Button variant="ghost" onClick={handleSkip} disabled={busy} className="px-2">
+            Omitir
+          </Button>
+          <Button variant="secondary" onClick={handleConfirm} disabled={busy || parseAmountInput(amount) <= 0}>
+            Confirmar
+          </Button>
+        </div>
       </div>
     </div>
   )
