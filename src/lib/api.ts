@@ -14,7 +14,7 @@ const WRITE_ATTEMPTS = 1;
 const PAGE_SIZE = 1000;
 
 // Wrapper for Supabase queries with timeout and retry
-export async function queryWithTimeout<T>(
+async function queryWithTimeout<T>(
   queryFn: () => Promise<{ data: T | null; error: unknown }>,
   timeoutMs: number = DEFAULT_TIMEOUT,
   maxAttempts: number = MAX_RETRIES
@@ -498,6 +498,3 @@ export async function fetchExchangeRate(): Promise<number | null> {
 
 // Re-export error handling functions
 export { AppError, ErrorCodes, getErrorMessage, showErrorAlert } from './errors';
-
-// Export for backwards compatibility
-export { supabase };

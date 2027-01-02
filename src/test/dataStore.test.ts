@@ -91,63 +91,11 @@ describe('Data Store', () => {
     })
   })
 
-  describe('State Setters', () => {
-    it('should set expenses', () => {
-      const mockExpenses: Expense[] = [
-        {
-          id: 'exp-1',
-          user_id: 'user-1',
-          description: 'Test Expense',
-          amount_cents: 10000,
-          currency: 'ARS',
-          exchange_rate: 1000,
-          usd_amount_cents: 10,
-          category_id: null,
-          payment_method: 'debit',
-          is_installment: false,
-          installment_group_id: null,
-          installment_number: null,
-          total_installments: null,
-          installment_amount_cents: null,
-          date: '2024-01-15',
-          status: 'paid',
-          created_at: '2024-01-15T10:00:00Z',
-          updated_at: '2024-01-15T10:00:00Z',
-          transaction_type: 'expense',
-          is_salary: false,
-        },
-      ]
-      useDataStore.getState().setExpenses(mockExpenses)
-      expect(useDataStore.getState().expenses).toEqual(mockExpenses)
-    })
-
-    it('should set categories', () => {
-      const mockCategories: Category[] = [
-        {
-          id: 'cat-1',
-          user_id: 'user-1',
-          name: 'Supermercado',
-          icon: '🛒',
-          color: '#F59E0B',
-          is_default: false,
-          created_at: '2024-01-15T10:00:00Z',
-        },
-      ]
-      useDataStore.getState().setCategories(mockCategories)
-      expect(useDataStore.getState().categories).toEqual(mockCategories)
-    })
-
-    it('should set loadedUserId', () => {
-      useDataStore.getState().setLoadedUserId('user-123')
-      expect(useDataStore.getState().loadedUserId).toBe('user-123')
-    })
-  })
-
   describe('Load User Data', () => {
     it('should skip loading if user already loaded', async () => {
       const { fetchExpenses, fetchCategories } = await import('../lib/api')
       
-      useDataStore.getState().setLoadedUserId('user-123')
+      useDataStore.setState({ loadedUserId: 'user-123' })
       await useDataStore.getState().loadUserData('user-123')
       
       expect(fetchExpenses).not.toHaveBeenCalled()
@@ -280,7 +228,7 @@ describe('Data Store', () => {
 
     it('should keep existing expenses when a refresh fails', async () => {
       const existing = [{ id: 'exp-1' } as Expense]
-      useDataStore.getState().setExpenses(existing)
+      useDataStore.setState({ expenses: existing })
       const { fetchExpenses } = await import('../lib/api')
       vi.mocked(fetchExpenses).mockRejectedValue(new Error('Network error'))
 
@@ -372,7 +320,7 @@ describe('Data Store', () => {
         description: 'New',
       }
       
-      useDataStore.getState().setExpenses([existingExpense])
+      useDataStore.setState({ expenses: [existingExpense] })
       
       const { createExpense } = await import('../lib/api')
       vi.mocked(createExpense).mockResolvedValue(newExpense)
@@ -499,9 +447,9 @@ describe('Data Store', () => {
         created_at: '2024-01-15T10:00:00Z',
       }
       
-      useDataStore.getState().setExpenses([mockExpense])
-      useDataStore.getState().setCategories([mockCategory])
-      useDataStore.getState().setLoadedUserId('user-1')
+      useDataStore.setState({ expenses: [mockExpense] })
+      useDataStore.setState({ categories: [mockCategory] })
+      useDataStore.setState({ loadedUserId: 'user-1' })
       
       useDataStore.getState().resetData()
       

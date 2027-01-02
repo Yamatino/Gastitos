@@ -5,7 +5,7 @@ import type { User } from '@supabase/supabase-js'
 describe('User Store', () => {
   beforeEach(() => {
     // Reset store to initial state before each test
-    useUserStore.getState().resetUser()
+    useUserStore.setState(useUserStore.getInitialState(), true)
   })
 
   describe('User State', () => {
@@ -161,31 +161,6 @@ describe('User Store', () => {
     it('should set exchange rate', () => {
       useUserStore.getState().setExchangeRate(1200)
       expect(useUserStore.getState().exchangeRate).toBe(1200)
-    })
-  })
-
-  describe('Reset', () => {
-    it('should reset all state to defaults', () => {
-      // Set various values
-      const mockUser = { id: 'user-123', email: 'test@test.com' } as User
-      useUserStore.getState().setUser(mockUser)
-      useUserStore.getState().toggleShowUsd()
-      useUserStore.getState().toggleTheme()
-      useUserStore.getState().setMonthlySavingsGoalUSD(1000)
-      useUserStore.getState().setBudget('cat-1', 50000)
-      useUserStore.getState().setExchangeRate(1200)
-      
-      // Reset
-      useUserStore.getState().resetUser()
-      
-      // Verify defaults
-      const state = useUserStore.getState()
-      expect(state.user).toBeNull()
-      expect(state.showUsd).toBe(false)
-      expect(state.isLightMode).toBe(false)
-      expect(state.monthlySavingsGoalUSD).toBe(0)
-      expect(state.budgets).toEqual({})
-      expect(state.exchangeRate).toBe(1000)
     })
   })
 })

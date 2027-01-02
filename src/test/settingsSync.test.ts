@@ -12,7 +12,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 describe('settingsSync', () => {
   beforeEach(async () => {
     stopSettingsSync()
-    useUserStore.getState().resetUser()
+    useUserStore.setState(useUserStore.getInitialState(), true)
     vi.clearAllMocks()
     // localStorage is a stub in tests (see setup.ts)
     vi.mocked(localStorage.getItem).mockReturnValue(null)

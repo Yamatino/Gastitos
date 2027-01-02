@@ -30,12 +30,9 @@ export const ErrorCodes = {
   // Network errors
   NETWORK_ERROR: 'NETWORK_ERROR',
   TIMEOUT_ERROR: 'TIMEOUT_ERROR',
-  OFFLINE_ERROR: 'OFFLINE_ERROR',
   
   // Database errors
-  DB_CONNECTION_ERROR: 'DB_CONNECTION_ERROR',
   DB_QUERY_ERROR: 'DB_QUERY_ERROR',
-  DB_CONSTRAINT_ERROR: 'DB_CONSTRAINT_ERROR',
   
   // Auth errors
   AUTH_ERROR: 'AUTH_ERROR',
@@ -43,12 +40,10 @@ export const ErrorCodes = {
   
   // Validation errors
   VALIDATION_ERROR: 'VALIDATION_ERROR',
-  INVALID_INPUT: 'INVALID_INPUT',
   
   // Business logic errors
   CATEGORY_HAS_TRANSACTIONS: 'CATEGORY_HAS_TRANSACTIONS',
   DUPLICATE_ENTRY: 'DUPLICATE_ENTRY',
-  INSUFFICIENT_FUNDS: 'INSUFFICIENT_FUNDS',
   
   // Unknown errors
   UNKNOWN_ERROR: 'UNKNOWN_ERROR',
@@ -56,19 +51,14 @@ export const ErrorCodes = {
 
 // User-friendly error messages
 const errorMessages: Record<string, string> = {
-  [ErrorCodes.NETWORK_ERROR]: 'Error de conexión. Verifica tu internet.',
-  [ErrorCodes.TIMEOUT_ERROR]: 'La operación tardó demasiado. Intenta de nuevo.',
-  [ErrorCodes.OFFLINE_ERROR]: 'Estás sin conexión. Algunas funciones no están disponibles.',
-  [ErrorCodes.DB_CONNECTION_ERROR]: 'Error al conectar con la base de datos.',
+  [ErrorCodes.NETWORK_ERROR]: 'Error de conexión. Verificá tu internet.',
+  [ErrorCodes.TIMEOUT_ERROR]: 'La operación tardó demasiado. Intentá de nuevo.',
   [ErrorCodes.DB_QUERY_ERROR]: 'Error al procesar la consulta.',
-  [ErrorCodes.DB_CONSTRAINT_ERROR]: 'No se puede realizar esta operación por restricciones de datos.',
-  [ErrorCodes.AUTH_ERROR]: 'Error de autenticación. Inicia sesión de nuevo.',
-  [ErrorCodes.SESSION_EXPIRED]: 'Tu sesión expiró. Inicia sesión de nuevo.',
-  [ErrorCodes.VALIDATION_ERROR]: 'Datos inválidos. Verifica la información ingresada.',
-  [ErrorCodes.INVALID_INPUT]: 'Entrada inválida.',
+  [ErrorCodes.AUTH_ERROR]: 'Error de autenticación. Iniciá sesión de nuevo.',
+  [ErrorCodes.SESSION_EXPIRED]: 'Tu sesión expiró. Iniciá sesión de nuevo.',
+  [ErrorCodes.VALIDATION_ERROR]: 'Datos inválidos. Verificá la información ingresada.',
   [ErrorCodes.CATEGORY_HAS_TRANSACTIONS]: 'No se puede eliminar: la categoría tiene transacciones asociadas.',
   [ErrorCodes.DUPLICATE_ENTRY]: 'Ya existe un registro con estos datos.',
-  [ErrorCodes.INSUFFICIENT_FUNDS]: 'Fondos insuficientes.',
   [ErrorCodes.UNKNOWN_ERROR]: 'Ocurrió un error inesperado.',
 };
 
@@ -204,7 +194,6 @@ export async function withRetry<T>(
       
       // Don't retry on last attempt
       if (attempt < maxRetries - 1) {
-        console.log(`Retry attempt ${attempt + 1}/${maxRetries} after ${delayMs}ms`);
         await new Promise(resolve => setTimeout(resolve, delayMs * (attempt + 1)));
       }
     }

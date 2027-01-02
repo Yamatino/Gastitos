@@ -41,7 +41,7 @@ function App() {
     // Match the phone's status bar / browser chrome to the page background
     document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', isLightMode ? '#f5f6f9' : '#101115')
+      ?.setAttribute('content', isLightMode ? '#f3f4f7' : '#101115')
   }, [isLightMode])
 
   useEffect(() => {
@@ -95,7 +95,7 @@ function App() {
     }
 
     return () => subscription.unsubscribe()
-  }, [])
+  }, [setUser, setIsLoading, resetData, clearSyncedSettings, initializeCategories])
 
   // Fetch exchange rate on app load
   useEffect(() => {
@@ -114,7 +114,7 @@ function App() {
       }
     }
     loadExchangeRate()
-  }, [])
+  }, [setExchangeRate])
 
   const handleLogout = async () => {
     setUser(null)

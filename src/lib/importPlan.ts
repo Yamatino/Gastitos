@@ -54,7 +54,7 @@ const MAX_SALARY_DAYS_APART = 31
 const MIN_HISTORY_LENGTH = 4
 
 /** How a statement text is remembered in category_rules. */
-export const rulePattern = (text: string) => text.toLowerCase().slice(0, 200).trim()
+const rulePattern = (text: string) => text.toLowerCase().slice(0, 200).trim()
 
 /** Weekdays after the earlier date, up to and including the later one. */
 export function weekdaysApart(a: string, b: string): number {
