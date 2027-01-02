@@ -214,34 +214,11 @@ export async function withRetry<T>(
 }
 
 // Network status monitoring
-let isOnline = navigator.onLine;
-
 export function initNetworkMonitoring(): void {
-  window.addEventListener('online', () => {
-    isOnline = true;
-  });
-
   window.addEventListener('offline', () => {
-    isOnline = false;
     useToastStore.getState().addToast(
       'Estás sin conexión. Algunas funciones pueden no estar disponibles.',
       'error'
     );
   });
-}
-
-export function checkOnline(): boolean {
-  return isOnline;
-}
-
-export function assertOnline(): void {
-  if (!isOnline) {
-    throw new AppError(
-      getErrorMessage(ErrorCodes.OFFLINE_ERROR),
-      ErrorCodes.OFFLINE_ERROR,
-      'high',
-      null,
-      false
-    );
-  }
 }

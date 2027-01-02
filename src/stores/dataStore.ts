@@ -9,6 +9,13 @@ import {
   createInstallments as apiCreateInstallments,
   createCategory as apiCreateCategory,
   deleteCategory as apiDeleteCategory,
+  updateCategory as apiUpdateCategory,
+  moveCategoryContents,
+  deleteExpenses as apiDeleteExpenses,
+  restoreExpenses as apiRestoreExpenses,
+  deleteCategoryRule,
+  fetchImportData,
+  type ImportData,
   getTransactionCountForCategory,
   fetchRecurring as apiFetchRecurring,
   createRecurring as apiCreateRecurring,
@@ -27,6 +34,8 @@ interface DataState {
   expenses: Expense[]
   categories: Category[]
   recurring: RecurringTransaction[]
+  /** Accounts, past imports and remembered choices. Null until loaded. */
+  importData: ImportData | null
   loadedUserId: string | null
   // Set when the initial load fails, so the UI can offer a retry instead of
   // showing an empty account that looks like the data is gone
@@ -41,13 +50,18 @@ interface DataState {
   fetchExpenses: (userId: string) => Promise<void>
   fetchCategories: (userId: string) => Promise<void>
   loadUserData: (userId: string) => Promise<void>
+  /** Throws when it can't load, so the import screen can offer a retry */
+  loadImportData: (userId: string) => Promise<ImportData>
   
   // Create operations
   addExpense: (expenseData: Omit<Expense, 'id' | 'created_at' | 'updated_at'>) => Promise<Expense>
-  updateExpense: (id: string, updates: Partial<Omit<Expense, 'id' | 'user_id' | 'created_at' | 'updated_at' | 'original_currency' | 'original_amount_cents'>> & {
+  updateExpense: (id: string, updates: Partial<Omit<Expense, 'id' | 'user_id' | 'created_at' | 'updated_at' | 'original_currency' | 'original_amount_cents' | 'transfer_group_id'>> & {
     original_currency?: 'ARS' | 'USD' | null
     original_amount_cents?: number | null
+    transfer_group_id?: null
   }) => Promise<Expense>
+  removeExpenses: (rows: Expense[]) => Promise<void>
+  restoreExpenses: (rows: Expense[]) => Promise<void>
   addInstallments: (params: {
     userId: string
     description: string
@@ -63,7 +77,10 @@ interface DataState {
   
   // Category operations
   addCategory: (categoryData: Omit<Category, 'id' | 'user_id' | 'created_at'>) => Promise<void>
-  removeCategory: (categoryId: string) => Promise<void>
+  updateCategory: (id: string, updates: Pick<Category, 'name' | 'icon' | 'color'>) => Promise<void>
+  /** A category in use needs `moveToId`: another category to receive everything in it */
+  removeCategory: (categoryId: string, moveToId?: string) => Promise<void>
+  removeRule: (userId: string, pattern: string) => Promise<void>
   
   // Recurring transactions ("gastos fijos")
   addRecurring: (userId: string, input: RecurringInput) => Promise<RecurringTransaction>
@@ -99,6 +116,7 @@ export const useDataStore = create<DataState>()((set, get) => ({
   expenses: [],
   categories: [],
   recurring: [],
+  importData: null,
   loadedUserId: null,
   loadError: null,
   
@@ -169,6 +187,12 @@ export const useDataStore = create<DataState>()((set, get) => ({
     }
   },
   
+  loadImportData: async (userId) => {
+    const importData = await fetchImportData(userId)
+    if (get().loadedUserId === userId) set({ importData })
+    return importData
+  },
+
   // Create operations
   addExpense: async (expenseData) => {
     try {
@@ -194,6 +218,31 @@ export const useDataStore = create<DataState>()((set, get) => ({
     } catch (error) {
       console.error('Error updating expense:', error)
       showErrorAlert(error, 'Error al actualizar transacción')
+      throw error
+    }
+  },
+
+  // Gone from the database right away, so closing the app can't bring it back
+  removeExpenses: async (rows) => {
+    const ids = new Set(rows.map((r) => r.id))
+    set((state) => ({ expenses: state.expenses.filter((e) => !ids.has(e.id)) }))
+    try {
+      await apiDeleteExpenses([...ids])
+    } catch (error) {
+      console.error('Error deleting expenses:', error)
+      set((state) => ({ expenses: [...rows, ...state.expenses] }))
+      reportWriteError(error, 'Error al eliminar', () => get().fetchExpenses(rows[0].user_id))
+      throw error
+    }
+  },
+
+  restoreExpenses: async (rows) => {
+    try {
+      const restored = await apiRestoreExpenses(rows)
+      set((state) => ({ expenses: [...restored, ...state.expenses] }))
+    } catch (error) {
+      console.error('Error restoring expenses:', error)
+      reportWriteError(error, 'Error al deshacer', () => get().fetchExpenses(rows[0].user_id))
       throw error
     }
   },
@@ -250,8 +299,42 @@ export const useDataStore = create<DataState>()((set, get) => ({
     }
   },
   
-  removeCategory: async (categoryId) => {
+  updateCategory: async (id, updates) => {
     try {
+      const updated = await apiUpdateCategory(id, updates)
+      set((state) => ({ categories: state.categories.map((c) => (c.id === id ? updated : c)) }))
+    } catch (error) {
+      console.error('Error updating category:', error)
+      showErrorAlert(error, 'Error al guardar la categoría')
+      throw error
+    }
+  },
+
+  removeRule: async (userId, pattern) => {
+    try {
+      await deleteCategoryRule(userId, pattern)
+      set(({ importData }) => ({
+        importData: importData && { ...importData, rules: importData.rules.filter((r) => r.pattern !== pattern) },
+      }))
+    } catch (error) {
+      console.error('Error deleting rule:', error)
+      showErrorAlert(error, 'Error al borrar la regla')
+      throw error
+    }
+  },
+
+  removeCategory: async (categoryId, moveToId) => {
+    try {
+      if (moveToId) {
+        await moveCategoryContents(categoryId, moveToId)
+        const move = <T extends { category_id: string | null }>(rows: T[]) =>
+          rows.map((r) => (r.category_id === categoryId ? { ...r, category_id: moveToId } : r))
+        set(({ expenses, recurring, importData }) => ({
+          expenses: move(expenses),
+          recurring: move(recurring),
+          importData: importData && { ...importData, rules: move(importData.rules) },
+        }))
+      }
       // Check if category has transactions
       const transactionCount = await getTransactionCountForCategory(categoryId)
       if (transactionCount > 0) {
@@ -399,6 +482,7 @@ export const useDataStore = create<DataState>()((set, get) => ({
     expenses: [],
     categories: [],
     recurring: [],
+    importData: null,
     loadedUserId: null,
     loadError: null,
   }),

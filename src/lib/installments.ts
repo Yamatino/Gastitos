@@ -1,5 +1,9 @@
 import type { Expense } from '../services/supabase'
-import { toDateKey } from './dateBuckets'
+import { addMonths, startOfMonth } from 'date-fns'
+import { parseExpenseDate, toDateKey } from './dateBuckets'
+
+/** "Sillón (2/6)" -> "Sillón" */
+export const stripInstallmentSuffix = (description: string) => description.replace(/\s*\(\d+\/\d+\)$/, '')
 
 export type InstallmentGroup = {
   groupId: string
@@ -11,6 +15,15 @@ export type InstallmentGroup = {
   currentNumber: number
   totalAmountCents: number
   remainingAmountCents: number
+}
+
+/**
+ * Date to start a plan from. The database bills the first installment on the billing
+ * day of this date's month, so a purchase made after that day starts the next month.
+ */
+export function installmentBaseDate(purchaseDate: string, billingDay: number): string {
+  if (!purchaseDate || Number(purchaseDate.slice(8)) <= billingDay) return purchaseDate
+  return toDateKey(addMonths(startOfMonth(parseExpenseDate(purchaseDate)), 1))
 }
 
 /**
@@ -48,7 +61,7 @@ export function groupInstallments(expenses: Expense[], referenceDate: Date = new
 
     return {
       groupId,
-      description: first.description.replace(/\s*\(\d+\/\d+\)$/, ''),
+      description: stripInstallmentSuffix(first.description),
       categoryId: first.category_id,
       totalInstallments,
       paidCount,

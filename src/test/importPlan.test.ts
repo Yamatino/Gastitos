@@ -42,7 +42,7 @@ describe('entries made by hand', () => {
   })
 
   it('leaves out other amounts, far dates, installments, the opposite sign and already imported rows', () => {
-    expect(manualOf({ cents: -450000 }, {})).toBeNull()
+    expect(manualOf({ cents: -440000 }, {})).toBeNull()
     expect(manualOf({}, { date: '2026-12-01' })).toBeNull()
     expect(manualOf({}, { is_installment: true })).toBeNull()
     expect(manualOf({ cents: 500000 }, {})).toBeNull()
@@ -60,9 +60,40 @@ describe('entries made by hand', () => {
     expect(manualOf({ kind: 'received', cents: 500000, date: '2026-12-18' }, salary)).toBeNull()
   })
 
+  it('only asks about amounts up to 10% apart', () => {
+    const sureOf = (cents: number) => planFor([movement({ cents })], [expense({})]).movements[0]
+    expect(sureOf(-498000)).toMatchObject({ manual: { id: 'e1' }, manualIsSure: true })
+    expect(sureOf(-460000)).toMatchObject({ manual: { id: 'e1' }, manualIsSure: false })
+  })
+
   it('uses each entry once, for the closest amount', () => {
     const plan = planFor([movement({ key: 'near', cents: -498000 }), movement({ key: 'exact' })], [expense({})])
     expect(plan.movements.map((m) => [m.key, !!m.manual])).toEqual([['near', false], ['exact', true]])
+  })
+})
+
+describe('an order and its tip', () => {
+  const order = movement({ key: 'order', text: 'CPRA PEDIDOS*CAFE LUNA', cents: -460000 })
+  const tip = movement({ key: 'tip', text: 'CPRA PEDIDOS*PROPINA', cents: -40000 })
+
+  it('match one entry for both, and importing the file again adds nothing', () => {
+    const plan = planFor([order, tip], [expense({})])
+    expect(plan.movements.map((m) => [m.manual?.id, m.manualIsSure, m.tipOf])).toEqual([['e1', true, null], [undefined, false, 'order']])
+    expect(payloadFor([order, tip], [expense({})])).toMatchObject({ rows: [], matches: [{ expense_id: 'e1', external_key: 'order' }] })
+    const saved = expense({ account_id: 'mp', external_key: 'order', matched: true })
+    expect(planFor([order, tip], [saved])).toMatchObject({ movements: [], alreadyImported: 2 })
+  })
+
+  it('are both added with the same category when the entry is another expense', () => {
+    const { rows } = payloadFor([order, tip], [expense({})], [['order', { type: 'expense', categoryId: 'c2' }]], [], ['order'])
+    expect(rows.map((r) => [r.external_key, r.category_id])).toEqual([['order', 'c2'], ['tip', 'c2']])
+  })
+
+  it('stay apart when the entry has only the order', () => {
+    const plan = planFor([order, tip], [expense({ amount_cents: 460000 })])
+    expect(plan.movements.map((m) => [m.manual?.id, m.tipOf])).toEqual([['e1', null], [undefined, null]])
+    const saved = expense({ account_id: 'mp', external_key: 'order', matched: true, amount_cents: 460000 })
+    expect(planFor([order, tip], [saved]).movements.map((m) => m.key)).toEqual(['tip'])
   })
 })
 

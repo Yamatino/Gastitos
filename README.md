@@ -4,21 +4,20 @@ Tu tracker de gastos personales. Controla tus gastos en pesos argentinos con con
 
 ## Características ✨
 
-- 🔐 Autenticación con Google (Supabase Auth)
-- 💰 Registro rápido de gastos (débito y crédito)
-- 📊 Dashboard con métricas del mes
-- 💳 Seguimiento de cuotas (hasta 24 meses)
-- 🔄 Conversión ARS/USD (toggle en tiempo real)
-- 📱 Diseño mobile-first (PWA ready)
-- 🎨 Tema violeta moderno
-- 🏷️ Categorías personalizables
+- 📥 Importa los movimientos de Banco Nación y Mercado Pago desde sus archivos CSV, sin duplicar lo que ya cargaste
+- ➕ Carga rápida de gastos, ingresos y ahorros, con centavos, cuotas y dólares
+- 🏠 Inicio con el mes de un vistazo y lo que falta resolver
+- 📊 Análisis de seis meses, categorías, presupuestos y cuotas que vienen
+- 🔁 Gastos fijos que se confirman con un toque
+- 💵 Montos en pesos o en dólares, a la cotización de cada día
+- 📱 Se instala en el teléfono, con tema claro y oscuro
 
 ## Tecnologías 🛠️
 
-- **Frontend**: React 18 + TypeScript + Vite
-- **Styling**: Tailwind CSS + shadcn/ui
-- **Backend**: Supabase (PostgreSQL + Auth)
-- **State**: Zustand
+- **Frontend**: React 19 + TypeScript + Vite
+- **Estilos**: Tailwind CSS 4
+- **Backend**: Supabase (PostgreSQL + Auth con Google)
+- **Estado**: Zustand
 - **Deploy**: Vercel
 
 ## Configuración Local 🚀
@@ -61,12 +60,12 @@ npm run build
 
 ```
 src/
-├── components/       # UI components
-├── pages/           # Page components
-├── services/        # Supabase client
-├── stores/          # Zustand stores
-├── lib/             # Utilities
-└── types.ts         # TypeScript types
+├── pages/           # Una por pantalla: Inicio, Movimientos, Análisis, Ajustes
+├── components/      # Ventanas (carga, importación, categorías...) y piezas compartidas
+├── hooks/           # Mes elegido y formato de los montos
+├── lib/             # Lógica: lectura de archivos, importación, cuotas, estadísticas
+├── stores/          # Estado (Zustand)
+└── services/        # Cliente de Supabase
 ```
 
 ## Licencia 📄

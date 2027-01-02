@@ -6,19 +6,16 @@ import { useUIStore } from './stores/uiStore'
 import { fetchExchangeRate } from './lib/api'
 import { LoginPage } from './pages/LoginPage'
 import { Dashboard } from './pages/Dashboard'
-import { SettingsModal } from './components/SettingsModal'
 import { DatabasePausedScreen } from './components/DatabasePausedScreen'
 import { checkBackend, type BackendStatus } from './lib/backendStatus'
 import { Toaster } from './components/ui/toaster'
-import { Button } from './components/ui/button'
-import { Settings } from 'lucide-react'
 import { useToastStore } from './stores/toastStore'
 import { startSettingsSync, stopSettingsSync } from './lib/settingsSync'
 
 function App() {
   const { user, setUser, isLightMode, setExchangeRate, clearSyncedSettings } = useUserStore()
   const { initializeCategories, resetData, loadError, categories } = useDataStore()
-  const { isSettingsOpen, setIsSettingsOpen, isLoading, setIsLoading } = useUIStore()
+  const { isLoading, setIsLoading, setScreen } = useUIStore()
   const categoriesInitializedForUser = useRef<string | null>(null)
   const [backendStatus, setBackendStatus] = useState<BackendStatus>('ok')
 
@@ -121,6 +118,8 @@ function App() {
 
   const handleLogout = async () => {
     setUser(null)
+    // The next account on this device starts at the beginning
+    setScreen('inicio')
     resetData()
     stopSettingsSync()
     clearSyncedSettings()
@@ -152,50 +151,10 @@ function App() {
   }
 
   return (
-    <div className="min-h-screen pb-20 theme-transition bg-background">
-      {/* Header */}
-      <header className="backdrop-blur-md border-b border-border sticky top-0 z-10 bg-background/80">
-        <div className="max-w-2xl lg:max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-foreground">Gastitos</h1>
-            <p className="text-xs text-muted-foreground">Tu tracker de gastos</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm hidden sm:block text-muted-foreground">{user.email}</span>
-            <Button 
-              variant="ghost" 
-              size="sm" 
-              onClick={() => setIsSettingsOpen(true)} 
-              className="p-2 text-muted-foreground hover:text-foreground"
-              title="Configuración"
-            >
-              <Settings className="w-5 h-5" />
-            </Button>
-            <Button 
-              variant="ghost" 
-              size="sm" 
-              onClick={handleLogout} 
-              className="text-muted-foreground hover:text-foreground"
-            >
-              Salir
-            </Button>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Content */}
-      <main className="max-w-2xl lg:max-w-5xl mx-auto px-4 py-6">
-        <Dashboard />
-      </main>
-
-      {/* Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-      />
-
+    <>
+      <Dashboard onLogout={handleLogout} />
       <Toaster />
-    </div>
+    </>
   )
 }
 

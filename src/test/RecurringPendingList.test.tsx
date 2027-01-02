@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { render } from './test-utils'
-import { RecurringPendingCard } from '../components/RecurringPendingCard'
+import { RecurringPendingList } from '../components/RecurringPendingList'
 import { useDataStore } from '../stores/dataStore'
 import { useUserStore } from '../stores/userStore'
 import { toPeriod, type RecurringTransaction } from '../lib/recurring'
@@ -18,7 +18,7 @@ const netflix: RecurringTransaction = {
   day_of_month: 28, start_period: toPeriod(new Date()), skipped_periods: [], active: true, created_at: '',
 }
 
-describe('RecurringPendingCard', () => {
+describe('RecurringPendingList', () => {
   const original = useDataStore.getState()
   const confirmRecurring = vi.fn().mockResolvedValue(undefined)
   const skipRecurring = vi.fn().mockResolvedValue(undefined)
@@ -35,7 +35,7 @@ describe('RecurringPendingCard', () => {
 
   it('confirms with the edited amount', async () => {
     const user = userEvent.setup()
-    render(<RecurringPendingCard onManage={vi.fn()} />)
+    render(<RecurringPendingList />)
 
     const amount = screen.getByRole('textbox', { name: 'Monto de Netflix' })
     expect(amount).toHaveValue('8.500')
@@ -53,7 +53,7 @@ describe('RecurringPendingCard', () => {
 
   it('skips a month', async () => {
     const user = userEvent.setup()
-    render(<RecurringPendingCard onManage={vi.fn()} />)
+    render(<RecurringPendingList />)
 
     await user.click(screen.getByRole('button', { name: 'Omitir' }))
 
@@ -64,7 +64,7 @@ describe('RecurringPendingCard', () => {
     useDataStore.setState({
       expenses: [{ id: 'e1', recurring_id: 'r1', recurring_period: toPeriod(new Date()) } as never],
     })
-    const { container } = render(<RecurringPendingCard onManage={vi.fn()} />)
+    const { container } = render(<RecurringPendingList />)
     expect(container).toBeEmptyDOMElement()
   })
 })

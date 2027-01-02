@@ -25,8 +25,8 @@ export function DatabasePausedScreen({ confirmed, onRecovered }: DatabasePausedS
 
   return (
     <main className="min-h-screen flex items-center justify-center bg-background p-4">
-      <div className="w-full max-w-sm glass-card rounded-3xl p-8 text-center">
-        <DatabaseZap className="w-12 h-12 mx-auto mb-4 text-primary" aria-hidden="true" />
+      <div className="w-full max-w-sm bg-card rounded-3xl p-8 text-center">
+        <DatabaseZap className="w-12 h-12 mx-auto mb-4 text-brand" aria-hidden="true" />
         <h1 className="text-xl font-bold text-foreground mb-2">
           {confirmed ? 'La base de datos está en pausa' : 'No pudimos conectar con la base de datos'}
         </h1>
@@ -39,10 +39,10 @@ export function DatabasePausedScreen({ confirmed, onRecovered }: DatabasePausedS
           Para reactivarla, abrí Supabase y tocá Resume. Puede tardar unos minutos.
         </p>
         <div className="flex flex-col gap-3">
-          <Button asChild className="w-full h-11">
+          <Button asChild className="w-full">
             <a href={supabaseDashboardUrl()} target="_blank" rel="noreferrer">Abrir Supabase</a>
           </Button>
-          <Button variant="outline" onClick={retry} disabled={isChecking} className="w-full h-11">
+          <Button variant="secondary" onClick={retry} disabled={isChecking} className="w-full">
             {isChecking ? 'Comprobando...' : 'Reintentar'}
           </Button>
         </div>

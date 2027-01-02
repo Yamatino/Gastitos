@@ -53,7 +53,6 @@ describe('User Store', () => {
       const state = useUserStore.getState()
       expect(state.showUsd).toBe(false)
       expect(state.isLightMode).toBe(false)
-      expect(state.reducedMotion).toBe(false)
       expect(state.hideTotalAmount).toBe(false)
     })
 
@@ -74,16 +73,6 @@ describe('User Store', () => {
         
         useUserStore.getState().toggleTheme()
         expect(useUserStore.getState().isLightMode).toBe(false)
-      })
-    })
-
-    describe('Reduced Motion', () => {
-      it('should toggle reduced motion', () => {
-        useUserStore.getState().toggleReducedMotion()
-        expect(useUserStore.getState().reducedMotion).toBe(true)
-        
-        useUserStore.getState().toggleReducedMotion()
-        expect(useUserStore.getState().reducedMotion).toBe(false)
       })
     })
 

@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ImportModal } from '../components/ImportModal'
+import { ImportSheet } from '../components/ImportSheet'
 import { fetchImportData, fetchRatesSince, saveImport } from '../lib/api'
 import { useDataStore } from '../stores/dataStore'
 import { useUserStore } from '../stores/userStore'
@@ -33,7 +33,7 @@ const upload = async (content: string) => {
   await userEvent.upload(screen.getByLabelText('Archivo de movimientos'), new File([content], 'dic.csv', { type: 'text/csv' }))
 }
 
-describe('ImportModal', () => {
+describe('ImportSheet', () => {
   beforeEach(() => {
     vi.mocked(fetchImportData).mockResolvedValue({ accounts: [], imports: [], rules: [] })
     vi.mocked(fetchRatesSince).mockResolvedValue(() => 1000)
@@ -49,7 +49,7 @@ describe('ImportModal', () => {
   })
 
   it('asks once per merchant, keeps hand-entered ones, and remembers the choice', async () => {
-    render(<ImportModal isOpen onClose={vi.fn()} />)
+    render(<ImportSheet onClose={vi.fn()} />)
     await upload(FILE)
 
     expect(await screen.findByText('Falta 1 categoría')).toBeInTheDocument()
@@ -66,7 +66,7 @@ describe('ImportModal', () => {
   })
 
   it('treats a choice for one of several movements as an exception', async () => {
-    render(<ImportModal isOpen onClose={vi.fn()} />)
+    render(<ImportSheet onClose={vi.fn()} />)
     await upload(FILE)
     await userEvent.click(await screen.findByRole('button', { name: 'Elegir uno por uno' }))
     await userEvent.selectOptions(within(screen.getByRole('dialog')).getByLabelText(/Cafe Luna, 1 dic/), 'skip:')
@@ -78,7 +78,7 @@ describe('ImportModal', () => {
 
   it('saves nothing without the exchange rates', async () => {
     vi.mocked(fetchRatesSince).mockRejectedValue(new Error('down'))
-    render(<ImportModal isOpen onClose={vi.fn()} />)
+    render(<ImportSheet onClose={vi.fn()} />)
     await upload(FILE)
     await userEvent.click(await screen.findByRole('button', { name: /Importar 3/ }))
     await vi.waitFor(() => expect(screen.getByRole('button', { name: /Importar 3/ })).toBeEnabled())
@@ -86,8 +86,25 @@ describe('ImportModal', () => {
   })
 
   it('explains a file it cannot read', async () => {
-    render(<ImportModal isOpen onClose={vi.fn()} />)
+    render(<ImportSheet onClose={vi.fn()} />)
     await upload('hola,chau\n1,2')
     expect(await screen.findByRole('alert')).toHaveTextContent('No reconocemos este archivo')
+  })
+
+  it('asks about a similar amount, and adds it unless it is the same', async () => {
+    const order = ['04-12-2026;Pago Hamburgueseria;4;-62,00;878,00']
+    const file = [...FILE.split('\n'), ...order].join('\n').replace('-60,00;940,00', '-122,00;878,00')
+    useDataStore.setState({
+      expenses: [{ id: 'e2', description: 'Burger', amount_cents: 6000, date: '2026-12-04', transaction_type: 'expense', is_installment: false } as Expense],
+    })
+    render(<ImportSheet onClose={vi.fn()} />)
+    await upload(file)
+    expect(await screen.findByText('¿Es el mismo gasto?')).toBeInTheDocument()
+    const choice = within(screen.getByRole('group', { name: 'Hamburgueseria, 4 dic' }))
+    expect(choice.getByRole('button', { name: 'Es otro' })).toHaveAttribute('aria-pressed', 'true')
+    await userEvent.click(choice.getByRole('button', { name: 'Es el mismo' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Importar 4 movimientos' }))
+    await screen.findByText(/está al día/)
+    expect(vi.mocked(saveImport).mock.calls[0][0].matches).toMatchObject([{ expense_id: 'e2' }])
   })
 })

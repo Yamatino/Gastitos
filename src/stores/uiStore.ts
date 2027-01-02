@@ -1,112 +1,57 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
+import type { Expense } from '../services/supabase'
+import { EMPTY_FILTERS, type TransactionFilters } from '../lib/transactionFilters'
+
+export type Screen = 'inicio' | 'movimientos' | 'analisis' | 'ajustes'
 
 interface UIState {
-  // Loading states
   isLoading: boolean
   setIsLoading: (loading: boolean) => void
-  
-  // Modals
-  isSettingsOpen: boolean
-  setIsSettingsOpen: (open: boolean) => void
-  
-  isBudgetManagerOpen: boolean
-  setIsBudgetManagerOpen: (open: boolean) => void
-  
-  isRecurringManagerOpen: boolean
-  setIsRecurringManagerOpen: (open: boolean) => void
-  
-  // Transaction modal
-  isTransactionModalOpen: boolean
-  setIsTransactionModalOpen: (open: boolean) => void
-  
-  // View states
-  activeTab: 'gastos' | 'resumen'
-  setActiveTab: (tab: 'gastos' | 'resumen') => void
-  
-  showAllTransactions: boolean
-  setShowAllTransactions: (show: boolean) => void
-  
-  showInstallments: boolean
-  setShowInstallments: (show: boolean) => void
-  
-  // Search
+
+  screen: Screen
+  setScreen: (screen: Screen) => void
+
+  /** Open entry screen: 'new', or the transaction being edited */
+  entry: 'new' | Expense | null
+  setEntry: (entry: 'new' | Expense | null) => void
+
+  isImportOpen: boolean
+  setIsImportOpen: (open: boolean) => void
+
+  // The month being looked at, shared by every screen
+  selectedMonth: number
+  selectedYear: number
+  showMonth: (date: Date) => void
+
+  // Movimientos
   searchQuery: string
   setSearchQuery: (query: string) => void
-  
-  // Filters
-  selectedMonth: number
-  setSelectedMonth: (month: number) => void
-  
-  selectedYear: number
-  setSelectedYear: (year: number) => void
-  
-  // Reset all UI state
-  resetUI: () => void
+  filters: TransactionFilters
+  setFilters: (filters: TransactionFilters) => void
+  /** Opens Movimientos showing only what matches */
+  showMovements: (filters?: Partial<TransactionFilters>) => void
 }
 
-export const useUIStore = create<UIState>()(
-  persist(
-    (set) => ({
-      // Loading
-      isLoading: false,
-      setIsLoading: (loading) => set({ isLoading: loading }),
-      
-      // Modals
-      isSettingsOpen: false,
-      setIsSettingsOpen: (open) => set({ isSettingsOpen: open }),
-      
-      isBudgetManagerOpen: false,
-      setIsBudgetManagerOpen: (open) => set({ isBudgetManagerOpen: open }),
-      
-      isRecurringManagerOpen: false,
-      setIsRecurringManagerOpen: (open) => set({ isRecurringManagerOpen: open }),
-      
-      isTransactionModalOpen: false,
-      setIsTransactionModalOpen: (open) => set({ isTransactionModalOpen: open }),
-      
-      // View states
-      activeTab: 'gastos',
-      setActiveTab: (tab) => set({ activeTab: tab }),
-      
-      showAllTransactions: false,
-      setShowAllTransactions: (show) => set({ showAllTransactions: show }),
-      
-      showInstallments: false,
-      setShowInstallments: (show) => set({ showInstallments: show }),
-      
-      // Search
-      searchQuery: '',
-      setSearchQuery: (query) => set({ searchQuery: query }),
-      
-      // Filters
-      selectedMonth: new Date().getMonth(),
-      setSelectedMonth: (month) => set({ selectedMonth: month }),
-      
-      selectedYear: new Date().getFullYear(),
-      setSelectedYear: (year) => set({ selectedYear: year }),
-      
-      // Reset
-      resetUI: () => set({
-        isLoading: false,
-        isSettingsOpen: false,
-        isBudgetManagerOpen: false,
-        isRecurringManagerOpen: false,
-        isTransactionModalOpen: false,
-        activeTab: 'gastos',
-        showAllTransactions: false,
-        showInstallments: false,
-        searchQuery: '',
-        selectedMonth: new Date().getMonth(),
-        selectedYear: new Date().getFullYear(),
-      }),
-    }),
-    {
-      name: 'gastitos-ui-storage',
-      partialize: (state) => ({
-        activeTab: state.activeTab,
-        showInstallments: state.showInstallments,
-      }),
-    }
-  )
-)
+export const useUIStore = create<UIState>()((set) => ({
+  isLoading: false,
+  setIsLoading: (isLoading) => set({ isLoading }),
+
+  screen: 'inicio',
+  setScreen: (screen) => set({ screen }),
+
+  entry: null,
+  setEntry: (entry) => set({ entry }),
+
+  isImportOpen: false,
+  setIsImportOpen: (isImportOpen) => set({ isImportOpen }),
+
+  selectedMonth: new Date().getMonth(),
+  selectedYear: new Date().getFullYear(),
+  showMonth: (date) => set({ selectedMonth: date.getMonth(), selectedYear: date.getFullYear() }),
+
+  searchQuery: '',
+  setSearchQuery: (searchQuery) => set({ searchQuery }),
+  filters: EMPTY_FILTERS,
+  setFilters: (filters) => set({ filters }),
+  showMovements: (filters) => set({ screen: 'movimientos', searchQuery: '', filters: { ...EMPTY_FILTERS, ...filters } }),
+}))
