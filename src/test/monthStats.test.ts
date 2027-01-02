@@ -106,6 +106,15 @@ describe('summarizeMonth', () => {
     expect(s.spent).toBe(310000) // a bill not confirmed yet isn't spent
   })
 
+  it('splits what is left after pending bills over the days left, today included', () => {
+    const rows = [tx({ transaction_type: 'income', amount_cents: -100000 }), tx({ amount_cents: 24000 }), tx({ amount_cents: 10000, transaction_type: 'savings' })]
+    const bill = (amount_cents: number) => [tx({ amount_cents })]
+    expect(summarizeMonth(rows, october, ars, today, bill(22000))).toMatchObject({ pendingBills: 22000, available: 44000, availablePerDay: 2000 }) // 22 days
+    expect(summarizeMonth(rows, october, ars, new Date(2026, 9, 31), bill(22000)).availablePerDay).toBe(44000)
+    expect(summarizeMonth(rows, october, ars, today, bill(70000))).toMatchObject({ available: -4000, availablePerDay: null })
+    expect(summarizeMonth(rows, october, ars, new Date(2026, 10, 5), bill(22000))).toMatchObject({ pendingBills: 0, available: 66000, availablePerDay: null })
+  })
+
   it('has no projection for future months', () => {
     const s = summarizeMonth([tx({ date: '2026-11-10', is_installment: true })], new Date(2026, 10, 1), ars, today)
     expect(s.isFutureMonth).toBe(true)

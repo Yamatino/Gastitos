@@ -25,6 +25,12 @@ export type MonthSummary = {
   previousSpent: number
   /** Expected month-end spending; only for the current month, after a few days */
   projected: number | null
+  /** Fixed bills still to be paid this month; 0 in any other */
+  pendingBills: number
+  /** Income left after spending, savings and those bills. Negative when it isn't enough. */
+  available: number
+  /** `available` split over the days left, today included; only for the current month */
+  availablePerDay: number | null
 }
 
 const sum = (list: Expense[], value: Valuer) => list.reduce((acc, e) => acc + value(e), 0)
@@ -45,7 +51,7 @@ export function summarizeMonth(
   monthStart: Date,
   value: Valuer,
   today: Date = new Date(),
-  /** Fixed bills not confirmed yet (see expectedBills), for the projection */
+  /** Fixed bills of this month not confirmed yet (see expectedBills) */
   pendingBills: Expense[] = []
 ): MonthSummary {
   const monthExpenses = expensesIn(expenses, monthStart, 'expense')
@@ -68,15 +74,24 @@ export function summarizeMonth(
     }
   }
 
+  const spent = sum(monthExpenses, value)
+  const income = sum(expensesIn(expenses, monthStart, 'income'), value)
+  const savings = sum(expensesIn(expenses, monthStart, 'savings'), value)
+  const bills = isCurrentMonth ? sum(pendingBills, value) : 0
+  const available = income - spent - savings - bills
+
   return {
     isCurrentMonth,
     isFutureMonth,
-    spent: sum(monthExpenses, value),
+    spent,
     spentToDate: isCurrentMonth ? sum(monthExpenses.filter((e) => e.date <= todayKey), value) : sum(monthExpenses, value),
-    income: sum(expensesIn(expenses, monthStart, 'income'), value),
-    savings: sum(expensesIn(expenses, monthStart, 'savings'), value),
+    income,
+    savings,
     previousSpent: sum(comparablePrevious(expenses, monthStart, today), value),
     projected,
+    pendingBills: bills,
+    available,
+    availablePerDay: isCurrentMonth && available > 0 ? Math.floor(available / (daysInMonth - today.getDate() + 1)) : null,
   }
 }
 

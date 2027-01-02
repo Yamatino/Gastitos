@@ -6,14 +6,15 @@ import { MonthHeader } from '../components/MonthHeader'
 import { RecurringPendingList } from '../components/RecurringPendingList'
 import { TransactionRow } from '../components/TransactionRow'
 import { Button } from '../components/ui/button'
-import { Card } from '../components/ui/card'
+import { Card, IconTile } from '../components/ui/card'
 import { useMoney } from '../hooks/useMoney'
 import { useMonth } from '../hooks/useMonth'
+import { budgetAlerts } from '../lib/budgets'
 import { NO_CATEGORY } from '../lib/categoryAggregation'
 import { isInMonth, parseExpenseDate, toDateKey } from '../lib/dateBuckets'
 import { accountsToImport, longDay } from '../lib/importStatus'
 import { percentChange, summarizeMonth } from '../lib/monthStats'
-import { getPendingRecurring } from '../lib/recurring'
+import { expectedBills, getPendingRecurring } from '../lib/recurring'
 import { applyRefunds } from '../lib/refunds'
 import { useDataStore } from '../stores/dataStore'
 import { useUIStore } from '../stores/uiStore'
@@ -38,6 +39,7 @@ export function HomePage() {
       <MonthHeader />
       <MonthSummary month={month} />
       <TodoCard month={month} />
+      {isInMonth(new Date(), month) && <BudgetWarnings month={month} />}
       <Card
         title="Últimos movimientos"
         aside={
@@ -59,18 +61,24 @@ export function HomePage() {
 }
 
 function MonthSummary({ month }: { month: Date }) {
-  const expenses = useDataStore((s) => s.expenses)
-  const { toggleHideTotalAmount, toggleShowUsd } = useUserStore()
+  const { expenses, recurring } = useDataStore()
+  const { toggleHideTotalAmount, toggleShowUsd, exchangeRate } = useUserStore()
   const { value, format: money, showUsd, hidden } = useMoney()
 
-  const s = summarizeMonth(applyRefunds(expenses).totals, month, value)
-  const left = s.income - s.spent - s.savings
+  const today = new Date()
+  const s = summarizeMonth(applyRefunds(expenses).totals, month, value, today, expectedBills(recurring, expenses, month, exchangeRate, today))
+  const left = s.available
+  // Nothing was overspent yet, but the bills still to come don't fit
+  const isShortForBills = left < 0 && left + s.pendingBills >= 0
+  const leftLabel = isShortForBills ? 'Te falta' : left < 0 ? 'Te pasaste' : s.isCurrentMonth ? 'Podés gastar' : 'Te queda'
+  // Whole pesos: centavos are noise in an estimate
+  const perDay = s.availablePerDay && (showUsd ? s.availablePerDay : Math.floor(s.availablePerDay / 100) * 100)
   const change = percentChange(s.spentToDate, s.previousSpent)
   const previousName = format(subMonths(month, 1), 'MMMM', { locale: es })
   const percent = Math.round(Math.abs(change ?? 0))
   const isLess = (change ?? 0) < 0
   // With more spent than earned, the bar shows how the spending splits
-  const whole = Math.max(s.income, s.spent + s.savings)
+  const whole = Math.max(s.income, s.spent + s.savings + s.pendingBills)
   const share = (part: number) => Math.round((part / whole) * 100)
 
   return (
@@ -97,18 +105,29 @@ function MonthSummary({ month }: { month: Date }) {
         <>
           <div
             role="img"
-            aria-label={`Gastos ${share(s.spent)}%, ahorro ${share(s.savings)}%, disponible ${share(Math.max(left, 0))}%`}
+            aria-label={`Gastos ${share(s.spent)}%, ahorro ${share(s.savings)}%, ${s.pendingBills > 0 ? `gastos fijos por pagar ${share(s.pendingBills)}%, ` : ''}disponible ${share(Math.max(left, 0))}%`}
             className="flex gap-[3px] h-3.5 rounded-[7px] overflow-hidden"
           >
             {s.spent > 0 && <span className="bg-brand rounded-sm" style={{ flexGrow: s.spent, flexBasis: 0 }} />}
             {s.savings > 0 && <span className="bg-success rounded-sm" style={{ flexGrow: s.savings, flexBasis: 0 }} />}
+            {s.pendingBills > 0 && <span className="bg-brand/45 rounded-sm" style={{ flexGrow: s.pendingBills, flexBasis: 0 }} />}
             {left > 0 && <span className="bg-accent rounded-sm" style={{ flexGrow: left, flexBasis: 0 }} />}
           </div>
           <dl className="grid grid-cols-[repeat(3,auto)] justify-between gap-2">
             <Figure label="Ingresos">{money(s.income)}</Figure>
             <Figure label="Ahorro" tone="text-success">{money(s.savings)}</Figure>
-            <Figure label={left < 0 ? 'Te pasaste' : 'Te queda'} tone={left < 0 ? 'text-warning' : undefined}>{money(Math.abs(left))}</Figure>
+            <Figure label={leftLabel} tone={left < 0 ? 'text-warning' : undefined}>{money(Math.abs(left))}</Figure>
           </dl>
+          {(!!perDay || s.pendingBills > 0) && (
+            <p className="text-[13px] text-muted-foreground">
+              {[
+                perDay && `Son ${money(perDay)} por día hasta fin de mes.`,
+                s.pendingBills > 0 && `Ya descontamos ${money(s.pendingBills)} de gastos fijos por pagar.`,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+            </p>
+          )}
         </>
       )}
     </section>
@@ -165,6 +184,36 @@ function TodoCard({ month }: { month: Date }) {
         />
       )}
       <RecurringPendingList />
+    </Card>
+  )
+}
+
+/** Categories close to this month's limit or past it, while there's still time to slow down. */
+function BudgetWarnings({ month }: { month: Date }) {
+  const { expenses, categories } = useDataStore()
+  const budgets = useUserStore((s) => s.budgets)
+  const showMovements = useUIStore((s) => s.showMovements)
+  const { format: money } = useMoney()
+  const alerts = budgetAlerts(applyRefunds(expenses).totals, categories, budgets, month)
+  if (alerts.length === 0) return null
+
+  return (
+    <Card title="Presupuestos">
+      {alerts.map((c) => {
+        const left = c.budgetCents - c.totalCents
+        const limit = money(c.budgetCents, 'ARS')
+        return (
+          <button key={c.categoryId} onClick={() => showMovements({ categoryIds: [c.categoryId] })} className="w-full flex items-center gap-3 py-2 text-left rounded-xl">
+            <IconTile>{c.icon}</IconTile>
+            <span className="flex-1 min-w-0">
+              <span className="block font-medium">{c.name}</span>
+              <span className={`block text-[13px] ${left < 0 ? 'text-warning' : 'text-muted-foreground'}`}>
+                {left < 0 ? `${money(-left, 'ARS')} por encima de ${limit}` : left === 0 ? `Llegaste al límite de ${limit}` : `Te quedan ${money(left, 'ARS')} de ${limit}`}
+              </span>
+            </span>
+          </button>
+        )
+      })}
     </Card>
   )
 }
